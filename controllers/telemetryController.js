@@ -1,25 +1,255 @@
 const Telemetry = require('../models/Telemetry');
+const { pool } = require('../config/pg');
+const { JAKARTA_STATIONS } = require('../config/jakartaStations');
 const fs = require('fs');
 const csv = require('csv-parser');
 const path = require('path');
 
-// @desc    Ingest data sensor polusi manual (Sama seperti sebelumnya)
+let lastRandomizedAt = null;
+const RANDOMIZE_INTERVAL_MS = 5 * 60 * 1000; // 5 menit
+
+const classifyISPU = (val) => {
+    if (val <= 50) return 'BAIK';
+    if (val <= 100) return 'SEDANG';
+    if (val <= 199) return 'TIDAK SEHAT';
+    if (val <= 299) return 'SANGAT TIDAK SEHAT';
+    return 'BERBAHAYA';
+};
+
+// Helper: Bangun profil risiko & rekomendasi dinamis untuk Top 5 titik terparah
+const buildUrgentWarningPayload = (st) => {
+    const ispu = Number(st.ispuMax) || Number(st.pm25) || 50;
+    const affectedArea = Number(Math.min(25, Math.max(3.5, 3 + ispu / 16)).toFixed(1));
+
+    let pollutionSource = 'Emisi Transportasi & Partikulat Perkotaan';
+    if (st.criticalPollutant === 'SO2') pollutionSource = 'Emisi Industri & Pembangkit Listrik';
+    else if (st.criticalPollutant === 'NO2' || st.criticalPollutant === 'CO') pollutionSource = 'Kepadatan Lalu Lintas & Kendaraan Berat';
+    else if (st.criticalPollutant === 'O3') pollutionSource = 'Reaksi Fotokimia & Emisi Urban';
+
+    const severityScore = Math.min(100, Math.max(15, Math.round((ispu / 240) * 100)));
+    const priorityIndex = Math.min(100, Math.round(severityScore * 0.8 + Math.min(20, affectedArea * 1.1)));
+
+    let urgencyLevel = 'Level 1 - Monitoring';
+    let targetInstitution = `Suku Dinas Lingkungan Hidup ${st.region}`;
+    let recommendedAction = `Lakukan pemantauan rutin kualitas udara di sekitar ${st.locationName} (${st.region}) serta edukasi uji emisi kendaraan.`;
+
+    if (ispu >= 200 || priorityIndex >= 80) {
+        urgencyLevel = 'Level 3 - High Risk';
+        targetInstitution = 'DLH DKI Jakarta, Dinas Perhubungan & Dinas Kesehatan DKI';
+        recommendedAction = `Kerahkan unit water mist generator di ${st.locationName} (radius ${affectedArea} km²), terapkan rekayasa lalu lintas, inspeksi sumber ${pollutionSource.toLowerCase()}, dan terbitkan imbauan pembatasan aktivitas luar ruangan.`;
+    } else if (ispu >= 101 || priorityIndex >= 55) {
+        urgencyLevel = 'Level 2 - Attention';
+        targetInstitution = 'Dinas Lingkungan Hidup (DLH) & Dinas Perhubungan DKI Jakarta';
+        recommendedAction = `Lakukan inspeksi sumber emisi (${pollutionSource}) pada radius ${affectedArea} km² di sekitar ${st.locationName}, perketat razia uji emisi, dan siagakan penyemprotan water mist.`;
+    }
+
+    const warningMessage = `Peringatan ${urgencyLevel} di ${st.locationName}, ${st.region}: ISPU mencapai ${ispu} (${st.categori}) dengan polutan kritis ${st.criticalPollutant}.`;
+
+    return {
+        stationId: st.stationId,
+        locationName: st.locationName,
+        severityScore,
+        affectedArea,
+        pollutionSource,
+        priorityIndex,
+        urgencyLevel,
+        targetInstitution,
+        recommendedAction,
+        warningMessage
+    };
+};
+
+// Sinkronkan antrean 5 titik terparah ke tabel PostgreSQL warning_logs agar siap divalidasi Admin
+const refreshTop5UrgentWarnings = async (stationSnapshots) => {
+    // 1. Bersihkan log lama non-DKI1..DKI15 (misal SPKU-JKT-SEL Cilandak) & antrean unapproved siklus sebelumnya
+    await pool.query(`DELETE FROM warning_logs WHERE station_id NOT LIKE 'DKI%'`);
+    await pool.query(`DELETE FROM warning_logs`);
+
+    // 2. Ambil 5 titik dengan ISPU tertinggi saat ini
+    const top5Worst = [...stationSnapshots]
+        .sort((a, b) => b.ispuMax - a.ispuMax)
+        .slice(0, 5);
+
+    for (const st of top5Worst) {
+        const w = buildUrgentWarningPayload(st);
+        await pool.query(
+            `INSERT INTO warning_logs
+            (station_id, location_name, severity_score, affected_area, pollution_source, priority_index, urgency_level, target_institution, recommended_action, warning_message, is_approved)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE)`,
+            [
+                w.stationId,
+                w.locationName,
+                w.severityScore,
+                w.affectedArea,
+                w.pollutionSource,
+                w.priorityIndex,
+                w.urgencyLevel,
+                w.targetInstitution,
+                w.recommendedAction,
+                w.warningMessage
+            ]
+        );
+    }
+};
+
+// Fungsi inti: baca CSV, ambil baris RANDOM untuk setiap titik DKI1 - DKI15, simpan ke MongoDB & generate Top 5 Urgent
+const randomizeISPUFromCSV = async () => {
+    const csvFilePath = path.join(__dirname, '../data_ispu_jakarta.csv');
+    if (!fs.existsSync(csvFilePath)) {
+        throw new Error('File data_ispu_jakarta.csv tidak ditemukan di folder utama backend.');
+    }
+
+    const rowsByStation = new Map();
+
+    await new Promise((resolve, reject) => {
+        fs.createReadStream(csvFilePath)
+            .pipe(csv({ mapHeaders: ({ header }) => header.replace(/^\uFEFF/, '').trim() }))
+            .on('data', (row) => {
+                const stasiunRaw = String(row.stasiun || '');
+                const match = stasiunRaw.match(/DKI\d+/);
+                if (!match) return;
+
+                const stationId = match[0];
+                if (!JAKARTA_STATIONS[stationId]) return;
+
+                const kategori = String(row.kategori || '').trim().toUpperCase();
+                if (!kategori || kategori === 'TIDAK ADA DATA') return;
+
+                const pm25 = Number(row.pm_duakomalima);
+                const maxVal = Number(row.max);
+                if (isNaN(pm25) && isNaN(maxVal)) return;
+
+                if (!rowsByStation.has(stationId)) rowsByStation.set(stationId, []);
+                rowsByStation.get(stationId).push(row);
+            })
+            .on('end', resolve)
+            .on('error', reject);
+    });
+
+    const validIds = Object.keys(JAKARTA_STATIONS);
+    await Telemetry.deleteMany({ stationId: { $nin: validIds } });
+
+    const now = new Date();
+    const bucketDate = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+    const syncedStations = [];
+    const currentSnapshots = [];
+
+    for (const stationId of validIds) {
+        const meta = JAKARTA_STATIONS[stationId];
+        const poolRows = rowsByStation.get(stationId) || [];
+        if (poolRows.length === 0) continue;
+
+        const availableCategories = [...new Set(poolRows.map((r) => String(r.kategori).trim().toUpperCase()))];
+        const pickedCategory = availableCategories[Math.floor(Math.random() * availableCategories.length)];
+        const categoryRows = poolRows.filter((r) => String(r.kategori).trim().toUpperCase() === pickedCategory);
+        const chosenPool = categoryRows.length > 0 ? categoryRows : poolRows;
+        const picked = chosenPool[Math.floor(Math.random() * chosenPool.length)];
+
+        const pm25 = Number(picked.pm_duakomalima) || Number(picked.max) || 50;
+        const pm10 = Number(picked.pm_sepuluh) || Math.round(pm25 * 0.75);
+        const so2 = Number(picked.sulfur_dioksida) || 25;
+        const co = Number(picked.karbon_monoksida) || 12;
+        const o3 = Number(picked.ozon) || 22;
+        const no2 = Number(picked.nitrogen_dioksida) || 28;
+        const ispuMax = Number(picked.max) || Math.max(pm25, pm10, so2, co, o3, no2);
+        const categori = String(picked.kategori || classifyISPU(ispuMax)).trim().toUpperCase();
+        const criticalPollutant = String(picked.parameter_pencemar_kritis || 'PM25').trim().toUpperCase();
+
+        const readingData = {
+            timestamp: now,
+            pm25,
+            pm10,
+            co,
+            so2,
+            no2,
+            o3,
+            ispuMax,
+            criticalPollutant,
+            categori,
+            temperature: Number((27.5 + Math.random() * 5.0).toFixed(1)),
+            humidity: Math.round(62 + Math.random() * 24),
+            windSpeed: Number((1.2 + Math.random() * 3.5).toFixed(1)),
+            externalEvent: 'Normal'
+        };
+
+        const updated = await Telemetry.findOneAndUpdate(
+            { stationId, bucketDate },
+            {
+                $set: {
+                    locationName: meta.locationName,
+                    region: meta.region,
+                    latitude: meta.latitude,
+                    longitude: meta.longitude
+                },
+                $inc: { count: 1 },
+                $push: { readings: { $each: [readingData], $slice: -24 } }
+            },
+            { upsert: true, new: true }
+        );
+
+        syncedStations.push(updated);
+        currentSnapshots.push({
+            stationId,
+            locationName: meta.locationName,
+            region: meta.region,
+            ispuMax,
+            pm25,
+            pm10,
+            so2,
+            co,
+            o3,
+            no2,
+            criticalPollutant,
+            categori
+        });
+    }
+
+    // Perbarui antrean 5 titik terparah yang siap divalidasi Admin
+    await refreshTop5UrgentWarnings(currentSnapshots);
+
+    lastRandomizedAt = now.toISOString();
+    return { syncedStations, lastRandomizedAt };
+};
+
+// @desc    Ingest data sensor manual (Khusus Admin)
 // @route   POST /api/telemetry
 const addTelemetryData = async (req, res) => {
     try {
         const { stationId, locationName, pm25, pm10, co, so2, no2, o3, categori, temperature, humidity, windSpeed, externalEvent } = req.body;
+        const meta = JAKARTA_STATIONS[stationId] || { locationName: locationName || stationId, region: 'DKI Jakarta', latitude: -6.1944, longitude: 106.8229 };
         const now = new Date();
         const bucketDate = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+        const ispuMax = Math.max(Number(pm25) || 0, Number(pm10) || 0, Number(so2) || 0, Number(co) || 0, Number(no2) || 0, Number(o3) || 0);
 
         const readingData = {
             timestamp: now,
-            pm25, pm10: pm10 ?? 0, co: co ?? 0, so2: so2 ?? 0, no2: no2 ?? 0, o3: o3 ?? 0, categori: categori || 'SEDANG',
-            temperature: temperature ?? 28.0, humidity: humidity ?? 75.0, windSpeed: windSpeed ?? 2.5, externalEvent: externalEvent || 'Normal'
+            pm25: Number(pm25) || 0,
+            pm10: Number(pm10) || 0,
+            co: Number(co) || 0,
+            so2: Number(so2) || 0,
+            no2: Number(no2) || 0,
+            o3: Number(o3) || 0,
+            ispuMax,
+            criticalPollutant: 'PM25',
+            categori: categori || classifyISPU(ispuMax),
+            temperature: temperature ?? 29.0,
+            humidity: humidity ?? 75.0,
+            windSpeed: windSpeed ?? 2.5,
+            externalEvent: externalEvent || 'Normal'
         };
 
         const updatedBucket = await Telemetry.findOneAndUpdate(
             { stationId, bucketDate },
-            { $set: { locationName: locationName || stationId }, $inc: { count: 1 }, $push: { readings: readingData } },
+            {
+                $set: {
+                    locationName: meta.locationName,
+                    region: meta.region,
+                    latitude: meta.latitude,
+                    longitude: meta.longitude
+                },
+                $inc: { count: 1 },
+                $push: { readings: { $each: [readingData], $slice: -24 } }
+            },
             { upsert: true, new: true }
         );
 
@@ -29,100 +259,22 @@ const addTelemetryData = async (req, res) => {
     }
 };
 
-// @desc    Agent 1 (Data Collector): Baca CSV ISPU Jakarta secara otomatis & masukkan ke Database
+// @desc    Trigger manual Sync 15 Titik Jakarta (Khusus Admin)
 // @route   POST /api/telemetry/sync-ispu
 const syncISPUData = async (req, res) => {
-    const results = [];
-    // Mengarahkan path satu level ke atas dari folder controllers menuju root folder
-    const csvFilePath = path.join(__dirname, '../data_ispu_jakarta.csv');
-
-    if (!fs.existsSync(csvFilePath)) {
-        return res.status(404).json({ 
-            success: false, 
-            message: 'File CSV tidak ditemukan. Pastikan Anda telah mengubah namanya menjadi data_ispu_jakarta.csv dan meletakkannya di folder utama proyek (sejajar dengan server.js).' 
+    try {
+        const { syncedStations, lastRandomizedAt: ts } = await randomizeISPUFromCSV();
+        res.status(201).json({
+            success: true,
+            message: 'Berhasil menyinkronkan data ISPU',
+            lastRandomizedAt: ts,
+            data: syncedStations
         });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
     }
-
-    // Mulai membaca file CSV
-    fs.createReadStream(csvFilePath)
-        .pipe(csv())
-        .on('data', (data) => results.push(data))
-        .on('end', async () => {
-            try {
-                const latestDataMap = new Map();
-                
-                // Looping semua baris CSV. Karena CSV biasanya berisi data harian dari tanggal 1 hingga akhir bulan, 
-                // penggunaan Map ini secara otomatis akan menimpa data stasiun yang sama, sehingga kita mendapatkan 
-                // data terakhir/terbaru (tanggal terbesar) yang ada di file CSV untuk setiap stasiun.
-                for (const item of results) {
-                    const stasiunLengkap = item.stasiun || 'DKI Unknown';
-                    // Mencari pola "DKI" diikuti angka, misal "DKI1" dari "DKI1 (Bunderan HI)"
-                    const stationIdMatch = stasiunLengkap.match(/DKI\d+/);
-                    const stationId = stationIdMatch ? stationIdMatch[0] : 'SPKU-DKI';
-                    
-                    // Mengambil nama lokasi dengan menghapus ID stasiunnya
-                    const locationName = stasiunLengkap.replace(/DKI\d+/, '').replace(/[()]/g, '').trim() || stationId;
-
-                    // Mapping nama kolom sesuai CSV Satu Data Indonesia
-                    latestDataMap.set(stationId, {
-                        stationId,
-                        locationName,
-                        pm25: Number(item.pm_duakomalima) || 0,
-                        pm10: Number(item.pm_sepuluh) || 0,
-                        so2: Number(item.sulfur_dioksida) || 0,
-                        co: Number(item.karbon_monoksida) || 0,
-                        o3: Number(item.ozon) || 0,
-                        no2: Number(item.nitrogen_dioksida) || 0,
-                        categori: item.kategori || 'SEDANG'
-                    });
-                }
-
-                const now = new Date();
-                const bucketDate = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
-                const syncedStations = [];
-
-                // Simpan data terbaru setiap stasiun ke MongoDB
-                for (const stationData of latestDataMap.values()) {
-                    const readingData = {
-                        timestamp: now,
-                        pm25: stationData.pm25,
-                        pm10: stationData.pm10,
-                        co: stationData.co,
-                        so2: stationData.so2,
-                        no2: stationData.no2,
-                        o3: stationData.o3,
-                        categori: stationData.categori,
-                        temperature: 29.5, // Cuaca default karena ISPU tidak memiliki sensor suhu
-                        humidity: 78.0,
-                        windSpeed: 2.1,
-                        externalEvent: 'Normal'
-                    };
-
-                    const updated = await Telemetry.findOneAndUpdate(
-                        { stationId: stationData.stationId, bucketDate },
-                        {
-                            $set: { locationName: stationData.locationName },
-                            $inc: { count: 1 },
-                            $push: { readings: readingData }
-                        },
-                        { upsert: true, new: true }
-                    );
-                    syncedStations.push(updated);
-                }
-
-                res.status(201).json({
-                    success: true,
-                    message: `Agent 1 berhasil membaca CSV lokal dan menyinkronkan data untuk ${syncedStations.length} stasiun`,
-                    data: syncedStations
-                });
-            } catch (error) {
-                res.status(500).json({ success: false, error: error.message });
-            }
-        });
 };
 
-// @desc    Ambil riwayat telemetri per stasiun
-// @route   GET /api/telemetry/:stationId
 const getTelemetryByStation = async (req, res) => {
     try {
         const { stationId } = req.params;
@@ -133,4 +285,13 @@ const getTelemetryByStation = async (req, res) => {
     }
 };
 
-module.exports = { addTelemetryData, syncISPUData, getTelemetryByStation };
+const getLastRandomizedAt = () => lastRandomizedAt;
+
+module.exports = {
+    addTelemetryData,
+    syncISPUData,
+    getTelemetryByStation,
+    randomizeISPUFromCSV,
+    getLastRandomizedAt,
+    RANDOMIZE_INTERVAL_MS
+};

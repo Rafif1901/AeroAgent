@@ -1,13 +1,10 @@
 const express = require('express');
 const router = express.Router();
-const {
-    analyzeAndEscalate,
-    getDashboardOverview,
-    approveTaskDispatch
-} = require('../controllers/dashboardController');
+const { verifyToken, requireAdmin } = require('../middleware/authMiddleware');
+const { analyzeAndEscalate, getDashboardOverview, approveTaskDispatch } = require('../controllers/dashboardController');
 
-router.post('/analyze', analyzeAndEscalate);
 router.get('/overview', getDashboardOverview);
-router.patch('/warnings/:id/approve', approveTaskDispatch);
+router.post('/analyze', verifyToken, requireAdmin, analyzeAndEscalate);
+router.patch('/warnings/:id/approve', verifyToken, requireAdmin, approveTaskDispatch);
 
 module.exports = router;

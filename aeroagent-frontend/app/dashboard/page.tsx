@@ -1,117 +1,600 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
-import { 
-  MoreHorizontal, ThumbsUp, ThumbsDown, Flag, Plus, Paperclip, Send,
-  Thermometer, Wind, Droplets, MapPin, Map, Navigation, ShieldAlert,
-  Footprints, Smartphone, Home, Shield
+import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  ThumbsUp, ThumbsDown,
+  MapPin, Navigation, Footprints, Smartphone, Home, Shield,
+  RefreshCw, CheckCircle2, Sparkles, ArrowLeft, Map as MapIcon, LogOut
 } from 'lucide-react';
 
-export default function DashboardPage() {
-  // =====================================================================
-  // AREA PERSIAPAN INTEGRASI BACKEND
-  // =====================================================================
-  
-  // 1. State Data Area Kritis
-  const [criticalAreas, setCriticalAreas] = useState([
-    { id: 1, rank: 1, name: "Cawang", aqi: 142, style: { border: "border-red-100", bgLight: "bg-red-50/50", bgDark: "bg-[#ff7b5c]", textDark: "text-[#ff7b5c]" } },
-    { id: 2, rank: 2, name: "Cempaka Putih", aqi: 138, style: { border: "border-orange-100", bgLight: "bg-orange-50/50", bgDark: "bg-orange-400", textDark: "text-orange-500" } },
-    { id: 3, rank: 3, name: "Tanjung Priok", aqi: 132, style: { border: "border-yellow-100", bgLight: "bg-yellow-50/50", bgDark: "bg-yellow-400", textDark: "text-yellow-600" } }
-  ]);
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
-  // 2. State Riwayat Pesan Chat Bot (Dibuat KOSONG agar mulai dari nol)
-  const [messages, setMessages] = useState([]);
+const JAKARTA_STATIONS_LIST = [
+  { id: 'DKI1', name: 'Bundaran HI', region: 'Jakarta Pusat' },
+  { id: 'DKI2', name: 'Kelapa Gading', region: 'Jakarta Utara' },
+  { id: 'DKI3', name: 'Jagakarsa', region: 'Jakarta Selatan' },
+  { id: 'DKI4', name: 'Lubang Buaya', region: 'Jakarta Timur' },
+  { id: 'DKI5', name: 'Kebon Jeruk', region: 'Jakarta Barat' },
+  { id: 'DKI6', name: 'Kemayoran', region: 'Jakarta Pusat' },
+  { id: 'DKI7', name: 'Tanah Abang', region: 'Jakarta Pusat' },
+  { id: 'DKI8', name: 'Tanjung Priok', region: 'Jakarta Utara' },
+  { id: 'DKI9', name: 'Pluit / Penjaringan', region: 'Jakarta Utara' },
+  { id: 'DKI10', name: 'Cengkareng', region: 'Jakarta Barat' },
+  { id: 'DKI11', name: 'Grogol Petamburan', region: 'Jakarta Barat' },
+  { id: 'DKI12', name: 'Tebet', region: 'Jakarta Selatan' },
+  { id: 'DKI13', name: 'Kebayoran Baru / Senayan', region: 'Jakarta Selatan' },
+  { id: 'DKI14', name: 'Cawang / Kramat Jati', region: 'Jakarta Timur' },
+  { id: 'DKI15', name: 'Cakung / Pulogadung', region: 'Jakarta Timur' }
+];
 
-  // 3. State Input Ketikan User
-  const [inputMessage, setInputMessage] = useState('');
+interface ChatMessage {
+  id: number;
+  sender: 'user' | 'bot';
+  text: string;
+  userQuery?: string;
+  time: string;
+  source?: string;
+  disclaimer?: string;
+  showFeedbackForm?: boolean;
+  feedbackSubmitted?: boolean;
+}
 
-  // 4. Fungsi Mengirim Pesan
-  const handleSendMessage = () => {
-    if (!inputMessage.trim()) return; 
+interface WarningLog {
+  id: number;
+  station_id: string;
+  location_name: string;
+  urgency_level: string;
+  priority_index: number;
+  target_institution: string;
+  recommended_action: string;
+  is_approved: boolean;
+  approved_by?: string;
+}
 
-    // Buat objek pesan baru dari user
-    const newUserMsg = {
-      id: Date.now(),
-      sender: 'user',
-      text: inputMessage,
-      time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB'
+interface StationOverview {
+  stationId: string;
+  locationName: string;
+  region?: string;
+  latitude?: number;
+  longitude?: number;
+  aqi: number;
+  latestReading?: {
+    pm25: number;
+    categori?: string;
+    temperature?: number;
+    windSpeed?: number;
+    humidity?: number;
+  };
+}
+
+type HealthIconKey = 'mask' | 'outdoor' | 'monitor' | 'indoor';
+
+const getDynamicHealthRecommendation = (aqi: number, locationName: string): { activeIcon: HealthIconKey; text: string } => {
+  if (aqi <= 50) {
+    return {
+      activeIcon: 'outdoor',
+      text: `Udara di ${locationName} tergolong BAIK (ISPU ${aqi}). Aman untuk olahraga dan beraktivitas di luar ruangan tanpa masker.`
     };
+  }
+  if (aqi <= 100) {
+    return {
+      activeIcon: 'monitor',
+      text: `Udara di ${locationName} kategori SEDANG (ISPU ${aqi}). Aktivitas luar masih aman, kelompok sensitif disarankan memantau kualitas udara.`
+    };
+  }
+  if (aqi <= 199) {
+    return {
+      activeIcon: 'mask',
+      text: `Udara di ${locationName} TIDAK SEHAT (ISPU ${aqi}). Wajib gunakan masker KN95/N95 dan kurangi aktivitas berat di luar ruangan.`
+    };
+  }
+  return {
+    activeIcon: 'indoor',
+    text: `Peringatan! Udara di ${locationName} SANGAT TIDAK SEHAT (ISPU ${aqi}). Tetap di dalam ruangan, tutup ventilasi, dan gunakan air purifier.`
+  };
+};
 
-    // Update state agar pesan user muncul di layar
-    setMessages((prev) => [...prev, newUserMsg]);
-    setInputMessage(''); // Kosongkan form input
+const haversineKm = (lat1: number, lon1: number, lat2: number, lon2: number) => {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
 
-    // ==========================================
-    // DI SINI TEMPAT TEMANMU MEMANGGIL API AI-NYA
-    // ==========================================
-    /*
-    fetch('http://localhost:5000/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: newUserMsg.text })
-    })
-    .then(res => res.json())
-    .then(data => {
-      // Masukkan balasan AI ke state messages
-      const newBotMsg = {
-        id: Date.now() + 1,
-        sender: 'bot',
-        text: data.reply,
-        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB',
-        source: data.source || 'AeroAgent AI',
-        showFeedbackForm: data.needsFeedback || false
-      };
-      setMessages((prev) => [...prev, newBotMsg]);
-    });
-    */
+const computeSafeRoute = (stations: StationOverview[], origin: StationOverview, dest: StationOverview) => {
+  const originPm = origin.latestReading?.pm25 ?? origin.aqi;
+  const destPm = dest.latestReading?.pm25 ?? dest.aqi;
+
+  const distKm =
+    origin.latitude && origin.longitude && dest.latitude && dest.longitude
+      ? Math.max(2.5, haversineKm(origin.latitude, origin.longitude, dest.latitude, dest.longitude))
+      : 7.5;
+
+  const baseDuration = Math.max(12, Math.round(distKm * 3.1));
+
+  // Cari stasiun transit paling bersih selain asal & tujuan
+  const others = stations
+    .filter((s) => s.stationId !== origin.stationId && s.stationId !== dest.stationId)
+    .sort((a, b) => (a.latestReading?.pm25 ?? a.aqi) - (b.latestReading?.pm25 ?? b.aqi));
+
+  const cleanestVia = others[0];
+  const busiestVia = others[others.length - 1];
+
+  const cleanPm = cleanestVia ? cleanestVia.latestReading?.pm25 ?? cleanestVia.aqi : Math.round(originPm * 0.8);
+  const busyPm = busiestVia ? busiestVia.latestReading?.pm25 ?? busiestVia.aqi : Math.round(originPm * 1.1);
+
+  const recPm = Math.max(12, Math.round((originPm + cleanPm + destPm) / 3));
+  const altPm = Math.max(recPm + 7, Math.round((originPm + busyPm + destPm) / 3));
+  const diffPct = Math.max(5, Math.round(((altPm - recPm) / Math.max(1, altPm)) * 100));
+
+  return {
+    badge: `PM2.5 lebih rendah ${diffPct}%`,
+    routes: [
+      {
+        name: `1. ${origin.locationName} → ${dest.locationName}${cleanestVia ? ` (via ${cleanestVia.locationName})` : ''}`,
+        duration: `${baseDuration} menit`,
+        avgPm25: `${recPm} µg/m³`,
+        isRecommended: true
+      },
+      {
+        name: `Alternatif: ${origin.locationName} → ${dest.locationName} (via Arteri ${origin.region || 'DKI Jakarta'})`,
+        duration: `${baseDuration + 6} menit`,
+        avgPm25: `${altPm} µg/m³`,
+        isRecommended: false
+      }
+    ]
+  };
+};
+
+export default function DashboardPage() {
+  const router = useRouter();
+  const [isAuthChecked, setIsAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState<{ username: string; role: string } | null>(null);
+  const isAdmin = currentUser?.role === 'admin';
+
+  const [allStations, setAllStations] = useState<StationOverview[]>([]);
+  const [selectedLocation, setSelectedLocation] = useState('Bundaran HI');
+  const [destinationLocation, setDestinationLocation] = useState('Kebayoran Baru / Senayan');
+
+  const [airQuality, setAirQuality] = useState({
+    location: 'Bundaran HI, Jakarta Pusat',
+    aqi: 65,
+    category: 'SEDANG',
+    pm25: '65 µg/m³',
+    temperature: '29.5C',
+    windSpeed: '2.1km/h',
+    humidity: '78%'
+  });
+
+  const [healthInstruction, setHealthInstruction] = useState(
+    'Memuat rekomendasi kesehatan sesuai lokasi terpilih...'
+  );
+  const [activeHealthIcon, setActiveHealthIcon] = useState<HealthIconKey>('monitor');
+
+  const [safeRoute, setSafeRoute] = useState({
+    badge: 'PM2.5 lebih rendah 15%',
+    routes: [
+      { name: '1. Bundaran HI → Kebayoran Baru / Senayan', duration: '22 menit', avgPm25: '44 µg/m³', isRecommended: true },
+      { name: 'Alternatif: Bundaran HI → Kebayoran Baru / Senayan (via Arteri Jakarta Pusat)', duration: '28 menit', avgPm25: '52 µg/m³', isRecommended: false }
+    ]
+  });
+
+  // Chatbot state
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [inputMessage, setInputMessage] = useState('');
+  const [isSendingChat, setIsSendingChat] = useState(false);
+  const [feedbackReason, setFeedbackReason] = useState<Record<number, string>>({});
+  const [feedbackComment, setFeedbackComment] = useState<Record<number, string>>({});
+
+  // Admin Agentic AI state
+  const [warningLogs, setWarningLogs] = useState<WarningLog[]>([]);
+  const [targetStationId, setTargetStationId] = useState('DKI1');
+  const [hasInitAdminTarget, setHasInitAdminTarget] = useState(false);
+  const [pollutionSource, setPollutionSource] = useState('Emisi Industri Lokal & Kemacetan');
+  const [affectedArea, setAffectedArea] = useState(12.5);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [statusBanner, setStatusBanner] = useState('');
+  const [connectionWarning, setConnectionWarning] = useState('');
+
+  // AUTH GUARD: Wajib login sebelum masuk ke Dashboard
+  useEffect(() => {
+    const token = localStorage.getItem('aeroagent_token');
+    const saved = localStorage.getItem('aeroagent_user');
+    if (!token || !saved) {
+      router.replace('/login?authRequired=1&next=/dashboard');
+      return;
+    }
+
+    try {
+      setCurrentUser(JSON.parse(saved));
+      setIsAuthChecked(true);
+    } catch {
+      localStorage.removeItem('aeroagent_token');
+      localStorage.removeItem('aeroagent_user');
+      router.replace('/login?authRequired=1&next=/dashboard');
+    }
+  }, [router]);
+
+  const getAuthHeaders = (): HeadersInit => {
+    const token = localStorage.getItem('aeroagent_token');
+    return {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    };
   };
 
+  const handleLogout = () => {
+    localStorage.removeItem('aeroagent_token');
+    localStorage.removeItem('aeroagent_user');
+    setCurrentUser(null);
+    router.push('/');
+  };
 
-  // =====================================================================
-  // UI DASHBOARD
-  // =====================================================================
+  // Sinkronisasi dropdown Asal agar tidak pernah sama persis dengan Tujuan
+  const handleOriginChange = (newOrigin: string) => {
+    setSelectedLocation(newOrigin);
+    if (newOrigin === destinationLocation) {
+      const fallbackDest = JAKARTA_STATIONS_LIST.find((s) => s.name !== newOrigin)?.name || 'Bundaran HI';
+      setDestinationLocation(fallbackDest);
+    }
+  };
+
+  const handleDestinationChange = (newDest: string) => {
+    setDestinationLocation(newDest);
+    if (newDest === selectedLocation) {
+      const fallbackOrigin = JAKARTA_STATIONS_LIST.find((s) => s.name !== newDest)?.name || 'Bundaran HI';
+      setSelectedLocation(fallbackOrigin);
+    }
+  };
+
+  const fetchDashboardOverview = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/dashboard/overview`);
+      if (!res.ok) throw new Error('Backend merespons error');
+      const data = await res.json();
+
+      setConnectionWarning('');
+
+      if (data.success && data.summary) {
+        if (Array.isArray(data.summary.allStations)) {
+          setAllStations(data.summary.allStations);
+        }
+        if (Array.isArray(data.summary.latestWarningsAndActions)) {
+          setWarningLogs(data.summary.latestWarningsAndActions);
+        }
+      }
+    } catch {
+      setConnectionWarning('Server backend (port 5000) belum aktif. Jalankan "node server.js" di folder backend.');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthChecked) return;
+    fetchDashboardOverview();
+    const timer = setInterval(fetchDashboardOverview, 60 * 1000);
+    return () => clearInterval(timer);
+  }, [isAuthChecked, fetchDashboardOverview]);
+
+  // Update otomatis Card Air Quality, Health Recommendation, Rute Aman & Default Titik Terparah Admin
+  useEffect(() => {
+    if (allStations.length === 0) return;
+
+    if (!hasInitAdminTarget) {
+      setTargetStationId(allStations[0].stationId);
+      setHasInitAdminTarget(true);
+    }
+
+    const originStation =
+      allStations.find((s) => s.locationName.toLowerCase() === selectedLocation.toLowerCase()) ||
+      allStations.find((s) => s.locationName.toLowerCase().includes(selectedLocation.toLowerCase())) ||
+      allStations[0];
+
+    const destStation =
+      allStations.find((s) => s.locationName.toLowerCase() === destinationLocation.toLowerCase()) ||
+      allStations.find((s) => s.stationId !== originStation.stationId) ||
+      originStation;
+
+    if (originStation && originStation.latestReading) {
+      setAirQuality({
+        location: `${originStation.locationName}, ${originStation.region || 'DKI Jakarta'}`,
+        aqi: originStation.aqi,
+        category: originStation.latestReading.categori || 'SEDANG',
+        pm25: `${originStation.latestReading.pm25} µg/m³`,
+        temperature: `${originStation.latestReading.temperature ?? 29.5}C`,
+        windSpeed: `${originStation.latestReading.windSpeed ?? 2.1}km/h`,
+        humidity: `${originStation.latestReading.humidity ?? 78}%`
+      });
+
+      const rec = getDynamicHealthRecommendation(originStation.aqi, originStation.locationName);
+      setHealthInstruction(rec.text);
+      setActiveHealthIcon(rec.activeIcon);
+    }
+
+    if (originStation && destStation) {
+      setSafeRoute(computeSafeRoute(allStations, originStation, destStation));
+    }
+  }, [allStations, selectedLocation, destinationLocation, hasInitAdminTarget]);
+
+  const handleSendMessage = async (customText?: string) => {
+    const queryText = customText || inputMessage;
+    if (!queryText.trim() || isSendingChat) return;
+
+    const currentTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
+    setMessages((prev) => [...prev, { id: Date.now(), sender: 'user', text: queryText, time: currentTime }]);
+    if (!customText) setInputMessage('');
+    setIsSendingChat(true);
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/chatbot/query`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: queryText,
+          location: selectedLocation,
+          destination: destinationLocation
+        })
+      });
+      const data = await response.json();
+
+      if (data.success) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: Date.now() + 1,
+            sender: 'bot',
+            text: data.chatbotReply?.answer || 'Berikut informasi kualitas udara terkini.',
+            userQuery: queryText,
+            time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB',
+            source: data.chatbotReply?.dataSource,
+            disclaimer: data.chatbotReply?.disclaimer,
+            showFeedbackForm: false
+          }
+        ]);
+
+        if (data.rightPanelData) {
+          const { airQualityCard, healthRecommendationCard, safeRouteCard } = data.rightPanelData;
+          if (airQualityCard) {
+            setAirQuality(airQualityCard);
+            const iconInfo = getDynamicHealthRecommendation(Number(airQualityCard.aqi) || 65, airQualityCard.location);
+            setActiveHealthIcon(iconInfo.activeIcon);
+          }
+          if (healthRecommendationCard?.instruction) setHealthInstruction(healthRecommendationCard.instruction);
+          if (safeRouteCard) setSafeRoute(safeRouteCard);
+        }
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          { id: Date.now() + 1, sender: 'bot', text: `Kendala teknis: ${data.error || data.message}`, time: currentTime }
+        ]);
+      }
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        { id: Date.now() + 1, sender: 'bot', text: 'Server backend tidak terjangkau (pastikan berjalan di port 5000).', time: currentTime }
+      ]);
+    } finally {
+      setIsSendingChat(false);
+    }
+  };
+
+  const handleFeedbackRating = async (msg: ChatMessage, rating: 'up' | 'down') => {
+    if (rating === 'up') {
+      await fetch(`${API_BASE_URL}/chatbot/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userQuery: msg.userQuery || '', botResponse: msg.text, rating: 'up' })
+      }).catch(() => {});
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, feedbackSubmitted: true, showFeedbackForm: false } : m)));
+    } else {
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, showFeedbackForm: !m.showFeedbackForm } : m)));
+    }
+  };
+
+  const submitDetailedFeedback = async (msg: ChatMessage) => {
+    await fetch(`${API_BASE_URL}/chatbot/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userQuery: msg.userQuery || '',
+        botResponse: msg.text,
+        rating: 'down',
+        reason: feedbackReason[msg.id] || 'Data keliru',
+        comment: feedbackComment[msg.id] || ''
+      })
+    }).catch(() => {});
+    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, showFeedbackForm: false, feedbackSubmitted: true } : m)));
+  };
+
+  // Admin actions
+  const handleSyncISPU = async () => {
+    setIsSyncing(true);
+    setStatusBanner('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/telemetry/sync-ispu`, {
+        method: 'POST',
+        headers: getAuthHeaders()
+      });
+      const data = await res.json();
+      setStatusBanner(data.success ? data.message : `Gagal: ${data.message || data.error}`);
+      if (data.success) await fetchDashboardOverview();
+    } catch {
+      setStatusBanner('Gagal menghubungi server backend.');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleAnalyzeStation = async () => {
+    setIsAnalyzing(true);
+    setStatusBanner('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/dashboard/analyze`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ stationId: targetStationId, affectedArea: Number(affectedArea), pollutionSource })
+      });
+      const data = await res.json();
+      setStatusBanner(data.success ? data.message : `Gagal: ${data.message || data.error}`);
+      if (data.success) await fetchDashboardOverview();
+    } catch {
+      setStatusBanner('Gagal menghubungi server backend.');
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleApproveWarning = async (id: number) => {
+    setStatusBanner('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/dashboard/warnings/${id}/approve`, {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (data.success) {
+        setStatusBanner(data.message || 'Task dispatch berhasil divalidasi.');
+        setWarningLogs((prev) =>
+          prev.map((log) => (log.id === id ? { ...log, is_approved: true, approved_by: currentUser?.username || 'Admin' } : log))
+        );
+      } else {
+        setStatusBanner(`Gagal validasi: ${data.message || data.error}`);
+      }
+    } catch {
+      setStatusBanner('Gagal menghubungi server backend.');
+    }
+  };
+
+  if (!isAuthChecked) {
+    return (
+      <div className="min-h-screen bg-[#c8ebe5] flex items-center justify-center font-sans text-slate-700 font-semibold text-sm">
+        Memverifikasi sesi login...
+      </div>
+    );
+  }
+
+  const healthIcons: { key: HealthIconKey; label: string; icon: React.ReactNode }[] = [
+    { key: 'mask', label: 'Masker', icon: <Shield size={26} /> },
+    { key: 'outdoor', label: 'Aktivitas Luar', icon: <Footprints size={26} /> },
+    { key: 'monitor', label: 'Pantau Udara', icon: <Smartphone size={26} /> },
+    { key: 'indoor', label: 'Di Ruangan', icon: <Home size={26} /> }
+  ];
+
+  const adminStationOptions =
+    allStations.length > 0
+      ? allStations
+      : JAKARTA_STATIONS_LIST.map((s) => ({
+          stationId: s.id,
+          locationName: s.name,
+          aqi: 0
+        }));
 
   return (
     <div className="min-h-screen bg-[#c8ebe5] p-4 lg:p-6 font-sans">
+      {/* TOP NAV BAR */}
+      <div className="max-w-[1400px] mx-auto mb-4 flex flex-wrap items-center justify-between gap-3 bg-white/90 backdrop-blur px-5 py-3 rounded-2xl shadow-sm">
+        <div className="flex items-center gap-3">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-700 hover:text-[#0aa389] transition"
+          >
+            <ArrowLeft size={16} />
+            Home
+          </Link>
+          <span className="text-slate-300">|</span>
+          <span className="text-sm font-extrabold text-[#1c3547]">Dashboard</span>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <Link
+            href="/heatmap"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#1c3547] hover:bg-slate-800 text-white text-xs font-bold rounded-full transition shadow"
+          >
+            <MapIcon size={15} />
+            Heatmap
+          </Link>
+
+          {currentUser && (
+            <button
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold rounded-full transition cursor-pointer"
+            >
+              <LogOut size={14} />
+              Logout ({currentUser.username})
+            </button>
+          )}
+        </div>
+      </div>
+
+      {connectionWarning && (
+        <div className="max-w-[1400px] mx-auto mb-4 px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold rounded-xl">
+          {connectionWarning}
+        </div>
+      )}
+
       <div className="max-w-[1400px] mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
-        
-        {/* ========================================= */}
-        {/* KOLOM KIRI: AERO CHAT BOT */}
-        {/* ========================================= */}
-        <div className="bg-white rounded-[2rem] overflow-hidden shadow-xl flex flex-col h-[90vh] lg:h-[95vh]">
-          {/* Header Chat */}
+        {/* KOLOM KIRI: AERO CHAT BOT (AGENT 5) */}
+        <div className="bg-white rounded-[2rem] overflow-hidden shadow-xl flex flex-col h-[86vh]">
           <div className="bg-[#0aa389] text-white px-6 py-4 flex justify-between items-center shrink-0">
             <div>
               <h2 className="font-bold text-lg">Aero Chat Bot</h2>
-              <p className="text-xs text-teal-100">Jakarta Pusat • 08:42 WIB</p>
+              <p className="text-xs text-teal-100">Lokasi Konteks: {selectedLocation} &bull; Online</p>
             </div>
-            <button className="w-8 h-8 bg-white/20 rounded-full flex items-center justify-center hover:bg-white/30 transition">
-              <MoreHorizontal size={18} />
-            </button>
+            <select
+              value={selectedLocation}
+              onChange={(e) => handleOriginChange(e.target.value)}
+              className="bg-white/20 text-white text-xs font-semibold px-3 py-1.5 rounded-full outline-none cursor-pointer max-w-[200px]"
+            >
+              {JAKARTA_STATIONS_LIST.map((st) => (
+                <option key={st.id} value={st.name} className="text-slate-800">
+                  {st.id} - {st.name}
+                </option>
+              ))}
+            </select>
           </div>
 
-          {/* Area Chat (Scrollable) */}
           <div className="flex-1 overflow-y-auto p-6 bg-slate-50 space-y-6 custom-scrollbar flex flex-col">
-            
-            {/* Tampilan Pembuka (Selalu Muncul di Atas) */}
             <div className="rounded-2xl overflow-hidden mb-2 border border-slate-100 shrink-0">
-              <img src="/photo1.png" alt="AeroAgent AI" className="w-full h-48 object-cover" />
+              <img src="/photo1.png" alt="AeroAgent AI" className="w-full h-44 object-cover" />
             </div>
-            <p className="text-center text-sm text-slate-500 mb-4 shrink-0 px-4">
-              Halo, aku AeroAgent. Aku membantu kamu memantau polusi udara di Jakarta, memberikan saran kesehatan, dan menemukan rute aman ke kantor.
+            <p className="text-center text-sm text-slate-500 mb-2 shrink-0 px-4">
+              Halo, aku AeroAgent. Tanyakan kualitas udara dari 15 titik SPKU DKI Jakarta, saran kesehatan, atau rute perjalanan aman.
             </p>
-            
-            {/* Tombol Pilihan Cepat - Akan hilang atau pindah ke atas tergantung desain, di sini kita biarkan statis di atas chat */}
-            <div className="flex flex-wrap justify-center gap-2 mb-6 shrink-0 border-b border-slate-100 pb-6">
-              <button onClick={() => setInputMessage("Kualitas udara di lokasiku sekarang")} className="px-4 py-2 text-sm font-semibold text-teal-600 bg-white border border-teal-200 rounded-full shadow-sm hover:bg-teal-50 transition">Kualitas udara di lokasiku sekarang</button>
-              <button onClick={() => setInputMessage("Cocok olahraga pagi ini?")} className="px-4 py-2 text-sm font-semibold text-slate-600 bg-white border border-slate-200 rounded-full shadow-sm hover:bg-slate-50 transition">Cocok olahraga pagi ini?</button>
-              <button onClick={() => setInputMessage("Rute aman ke kantor")} className="px-4 py-2 text-sm font-semibold text-slate-600 bg-white border border-slate-200 rounded-full shadow-sm hover:bg-slate-50 transition">Rute aman ke kantor</button>
+
+            <div className="flex flex-wrap justify-center gap-2 mb-4 shrink-0 border-b border-slate-100 pb-5">
+              <button
+                onClick={() => handleSendMessage(`Bagaimana kualitas udara di ${selectedLocation} sekarang?`)}
+                className="px-4 py-2 text-xs font-semibold text-teal-600 bg-white border border-teal-200 rounded-full shadow-sm hover:bg-teal-50 transition cursor-pointer"
+              >
+                Kualitas udara di {selectedLocation}
+              </button>
+              <button
+                onClick={() => handleSendMessage(`Apakah udara di ${selectedLocation} hari ini cocok untuk olahraga lari sore?`)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-full shadow-sm hover:bg-slate-50 transition cursor-pointer"
+              >
+                Cocok olahraga hari ini?
+              </button>
+              <button
+                onClick={() =>
+                  handleSendMessage(
+                    `Tolong carikan rute paling rendah polusi dari ${selectedLocation} menuju ${destinationLocation}`
+                  )
+                }
+                className="px-4 py-2 text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-full shadow-sm hover:bg-slate-50 transition cursor-pointer"
+              >
+                Rute aman: {selectedLocation} → {destinationLocation}
+              </button>
             </div>
 
-            {/* Render Pesan Chat secara Dinamis (Mulai dari 0) */}
-            {messages.map((msg) => (
+            {messages.map((msg) =>
               msg.sender === 'user' ? (
-                // Bubble User
                 <div key={msg.id} className="flex justify-end shrink-0">
                   <div className="bg-[#ff7b5c] text-white p-4 rounded-2xl rounded-tr-sm max-w-[80%] shadow-md">
                     <p className="font-medium text-sm">{msg.text}</p>
@@ -119,196 +602,357 @@ export default function DashboardPage() {
                   </div>
                 </div>
               ) : (
-                // Bubble Bot
-                <div key={msg.id} className="flex justify-start shrink-0 pb-4">
+                <div key={msg.id} className="flex justify-start shrink-0 pb-2">
                   <div className="bg-white border border-slate-200 p-4 rounded-2xl rounded-tl-sm max-w-[85%] shadow-sm">
-                    <p className="text-sm text-slate-700 leading-relaxed">{msg.text}</p>
-                    <p className="text-xs text-slate-400 mt-2">{msg.time}</p>
+                    <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">{msg.text}</p>
+                    {msg.disclaimer && <p className="text-[11px] text-slate-400 italic mt-2">{msg.disclaimer}</p>}
+                    <p className="text-xs text-slate-400 mt-1">{msg.time}</p>
+
                     <div className="flex items-center gap-3 mt-3 pt-3 border-t border-slate-100">
-                      <ThumbsUp size={16} className="text-slate-400 cursor-pointer hover:text-teal-600" />
-                      <ThumbsDown size={16} className={msg.showFeedbackForm ? "text-teal-600 cursor-pointer" : "text-slate-400 cursor-pointer hover:text-red-500"} />
-                      <Flag size={16} className="text-slate-400 cursor-pointer hover:text-orange-500" />
+                      <button onClick={() => handleFeedbackRating(msg, 'up')} className="text-slate-400 hover:text-teal-600 cursor-pointer">
+                        <ThumbsUp size={16} />
+                      </button>
+                      <button
+                        onClick={() => handleFeedbackRating(msg, 'down')}
+                        className={`cursor-pointer ${msg.showFeedbackForm ? 'text-red-500' : 'text-slate-400 hover:text-red-500'}`}
+                      >
+                        <ThumbsDown size={16} />
+                      </button>
+                      {msg.feedbackSubmitted && <span className="text-xs text-teal-600 font-semibold">Terima kasih!</span>}
                       {msg.source && <span className="text-xs text-slate-400 ml-auto">Sumber: {msg.source}</span>}
                     </div>
-                    
-                    {/* Form Feedback Dinamis */}
+
                     {msg.showFeedbackForm && (
                       <div className="mt-3 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                        <p className="text-xs font-bold text-slate-700 mb-2">Apa yang salah? • Contoh setelah memilih thumbs down</p>
-                        <div className="flex gap-4 mb-3">
-                          <label className="flex items-center gap-1 text-xs text-slate-600 cursor-pointer">
-                            <input type="radio" name={`feedback-${msg.id}`} className="text-teal-600" /> Data keliru
+                        <p className="text-xs font-bold text-slate-700 mb-2">Apa yang perlu diperbaiki?</p>
+                        <div className="flex gap-4 mb-2">
+                          <label className="flex items-center gap-1 text-xs text-slate-600">
+                            <input
+                              type="radio"
+                              name={`feedback-${msg.id}`}
+                              value="Data keliru"
+                              checked={(feedbackReason[msg.id] || 'Data keliru') === 'Data keliru'}
+                              onChange={(e) => setFeedbackReason({ ...feedbackReason, [msg.id]: e.target.value })}
+                            />
+                            Data keliru
                           </label>
-                          <label className="flex items-center gap-1 text-xs text-slate-600 cursor-pointer">
-                            <input type="radio" name={`feedback-${msg.id}`} className="text-teal-600" /> Tidak relevan
+                          <label className="flex items-center gap-1 text-xs text-slate-600">
+                            <input
+                              type="radio"
+                              name={`feedback-${msg.id}`}
+                              value="Tidak relevan"
+                              checked={feedbackReason[msg.id] === 'Tidak relevan'}
+                              onChange={(e) => setFeedbackReason({ ...feedbackReason, [msg.id]: e.target.value })}
+                            />
+                            Tidak relevan
                           </label>
                         </div>
-                        <input type="text" placeholder="Tambahkan komentar (opsional)..." className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-500 mb-2" />
-                        <button className="text-teal-600 font-bold text-xs hover:underline">Kirim feedback</button>
+                        <input
+                          type="text"
+                          value={feedbackComment[msg.id] || ''}
+                          onChange={(e) => setFeedbackComment({ ...feedbackComment, [msg.id]: e.target.value })}
+                          placeholder="Tambahkan komentar (opsional)..."
+                          className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none mb-2 text-slate-700"
+                        />
+                        <button onClick={() => submitDetailedFeedback(msg)} className="text-teal-600 font-bold text-xs hover:underline cursor-pointer">
+                          Kirim feedback
+                        </button>
                       </div>
                     )}
                   </div>
                 </div>
               )
-            ))}
+            )}
+
+            {isSendingChat && (
+              <div className="bg-white border border-slate-200 px-4 py-3 rounded-2xl text-xs text-slate-500 animate-pulse w-fit">
+                AeroAgent sedang menganalisis data SPKU Jakarta...
+              </div>
+            )}
           </div>
 
           {/* Input Chat Area */}
           <div className="p-4 bg-white border-t border-slate-100 flex items-center gap-3 shrink-0">
-            <button className="text-teal-600 hover:bg-teal-50 p-2 rounded-full transition">
-              <Plus size={24} />
-            </button>
-            <div className="flex-1 relative">
-              <input 
-                type="text" 
-                value={inputMessage}
-                onChange={(e) => setInputMessage(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-                placeholder="Tulis pesan dengan bahasa natural..." 
-                className="w-full bg-slate-50 border border-slate-200 rounded-full pl-4 pr-10 py-3 text-sm outline-none focus:border-teal-500"
-              />
-              <button className="absolute right-3 top-1/2 -translate-y-1/2 text-teal-600">
-                <Paperclip size={18} />
-              </button>
-            </div>
-            <button 
-              onClick={handleSendMessage}
-              className="bg-[#ff7b5c] hover:bg-orange-600 text-white px-6 py-3 rounded-full font-bold text-sm shadow-md transition flex items-center gap-2"
+            <input
+              type="text"
+              value={inputMessage}
+              onChange={(e) => setInputMessage(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
+              placeholder="ask chatBot"
+              className="flex-1 bg-slate-50 border border-slate-200 rounded-full px-5 py-3 text-sm outline-none focus:border-teal-500 text-slate-800"
+            />
+            <button
+              onClick={() => handleSendMessage()}
+              disabled={isSendingChat}
+              className="bg-[#ff7b5c] hover:bg-orange-600 disabled:opacity-50 text-white px-6 py-3 rounded-full font-bold text-sm shadow-md transition cursor-pointer"
             >
-              Kirim
+              {isSendingChat ? '...' : 'Kirim'}
             </button>
           </div>
         </div>
 
-
-        {/* ========================================= */}
-        {/* KOLOM KANAN: DASHBOARD METRICS */}
-        {/* ========================================= */}
-        <div className="overflow-y-auto h-[90vh] lg:h-[95vh] pr-2 custom-scrollbar pb-8">
+        {/* KOLOM KANAN: METRICS + HEALTH + RUTE AMAN + ADMIN */}
+        <div className="overflow-y-auto h-[86vh] pr-2 custom-scrollbar pb-6">
           <div className="flex flex-col gap-4">
-            
             {/* Card 1: Hero Location */}
             <div className="bg-white rounded-3xl overflow-hidden shadow-lg border border-teal-50 shrink-0">
               <div className="relative h-40">
                 <img src="/photo2.png" alt="Monas Jakarta" className="w-full h-full object-cover" />
                 <div className="absolute inset-0 bg-gradient-to-b from-white/80 to-transparent"></div>
                 <div className="absolute top-4 left-0 w-full text-center">
-                  <h2 className="text-xl font-bold text-slate-800">Cilandak, Jakarta</h2>
-                  <div className="text-5xl font-black text-[#1c3547] drop-shadow-md">32</div>
-                  <div className="inline-flex items-center gap-1 bg-green-500 text-white px-3 py-0.5 rounded-full text-xs font-bold mt-1 shadow-sm">
-                    Air Quality Index: Good
+                  <h2 className="text-xl font-bold text-slate-800">{airQuality.location}</h2>
+                  <div className="text-5xl font-black text-[#1c3547] drop-shadow-md">{airQuality.aqi}</div>
+                  <div className="inline-flex items-center gap-1 bg-teal-600 text-white px-3 py-0.5 rounded-full text-xs font-bold mt-1 shadow-sm">
+                    Air Quality Index: {airQuality.category}
                   </div>
                 </div>
               </div>
-              <div className="p-5 flex items-center justify-between">
+              <div className="p-5 flex items-center justify-between flex-wrap gap-4">
                 <div className="flex items-center gap-4">
-                  <div className="text-5xl font-black text-[#0aa389]">32</div>
+                  <div className="text-5xl font-black text-[#0aa389]">{airQuality.aqi}</div>
                   <div>
-                    <div className="font-bold text-slate-800">Good</div>
-                    <div className="text-xs text-slate-500">PM2.5 <span className="font-bold text-slate-700">12.0 µg/m³</span> air pollution at<br/>Cilandak, Jakarta</div>
+                    <div className="font-bold text-slate-800">{airQuality.category}</div>
+                    <div className="text-xs text-slate-500">
+                      PM2.5 <span className="font-bold text-slate-700">{airQuality.pm25}</span> di<br />{airQuality.location}
+                    </div>
                   </div>
                 </div>
                 <div className="flex gap-4 text-center">
                   <div>
                     <div className="text-xs text-slate-400 mb-1">Temp</div>
-                    <div className="font-bold text-slate-800">25C</div>
+                    <div className="font-bold text-slate-800">{airQuality.temperature}</div>
                   </div>
                   <div className="w-px bg-slate-200"></div>
                   <div>
                     <div className="text-xs text-slate-400 mb-1">Wind</div>
-                    <div className="font-bold text-slate-800">2.1km/h</div>
+                    <div className="font-bold text-slate-800">{airQuality.windSpeed}</div>
                   </div>
                   <div className="w-px bg-slate-200"></div>
                   <div>
                     <div className="text-xs text-slate-400 mb-1">Humidity</div>
-                    <div className="font-bold text-slate-800">90%</div>
+                    <div className="font-bold text-slate-800">{airQuality.humidity}</div>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Card 2: Health Recommendation */}
+            {/* Card 2: Health Recommendation (Dinamis sesuai ISPU lokasi terpilih) */}
             <div className="bg-[#0aa389] rounded-3xl p-5 shadow-lg text-white shrink-0">
-              <h3 className="font-bold mb-4">Health Recommendation</h3>
-              <div className="flex justify-between items-center gap-4 mb-4">
-                <div className="bg-white text-[#0aa389] p-3 rounded-2xl flex-1 flex justify-center aspect-square items-center shadow-inner"><Shield size={32} /></div>
-                <div className="bg-white/20 p-3 rounded-2xl flex-1 flex justify-center aspect-square items-center"><Footprints size={32} /></div>
-                <div className="bg-white/20 p-3 rounded-2xl flex-1 flex justify-center aspect-square items-center"><Smartphone size={32} /></div>
-                <div className="bg-white/20 p-3 rounded-2xl flex-1 flex justify-center aspect-square items-center"><Home size={32} /></div>
-              </div>
-              <p className="text-center font-medium bg-white/20 py-2 rounded-xl text-sm">Wear a mask if you are outside</p>
-            </div>
-
-            {/* Card 3: Rute Aman */}
-            <div className="bg-white rounded-3xl p-5 shadow-lg border border-teal-50 shrink-0">
               <div className="flex justify-between items-center mb-4">
-                <h3 className="font-bold text-slate-800">Rute Aman</h3>
-                <span className="bg-[#0aa389] text-white text-[10px] font-bold px-2 py-1 rounded-full">PM2.5 lebih rendah 12%</span>
+                <h3 className="font-bold">Health Recommendation</h3>
+                <span className="text-[11px] font-bold bg-white/20 px-2.5 py-0.5 rounded-full">
+                  {airQuality.category}
+                </span>
               </div>
-              
-              <div className="space-y-3 mb-4">
-                <div className="flex items-start gap-3 p-3 bg-teal-50 border border-teal-100 rounded-xl">
-                  <div className="bg-[#0aa389] text-white p-1.5 rounded-full mt-0.5"><Navigation size={14} /></div>
-                  <div>
-                    <p className="font-bold text-sm text-slate-800">1. Bundaran HI → Jl. Sudirman</p>
-                    <p className="text-xs text-slate-500">→ Senayan • 25 menit • PM2.5 rata-rata 44 µg/m³</p>
-                  </div>
-                </div>
-                <div className="flex items-start gap-3 p-3 border border-slate-100 rounded-xl">
-                  <div className="bg-blue-400 text-white p-1.5 rounded-full mt-0.5"><MapPin size={14} /></div>
-                  <div>
-                    <p className="font-bold text-sm text-slate-800">Alternatif: via Jl. KH Mas Mansyur</p>
-                    <p className="text-xs text-slate-500">HI → Karet → Senayan • 22 menit • PM2.5 50 µg/m³</p>
-                  </div>
-                </div>
-              </div>
-
-              <button className="w-full bg-[#0aa389] text-white font-bold text-sm py-3 rounded-xl flex items-center justify-center gap-2 hover:bg-teal-600 transition">
-                 Lihat di heatmap
-              </button>
-            </div>
-
-            {/* Card 4: Area Paling Kritis */}
-            <div className="bg-white rounded-3xl p-5 shadow-lg border border-teal-50 shrink-0">
-              <div className="flex justify-between items-center mb-4">
-                <h3 className="font-bold text-slate-800">Area Paling Kritis</h3>
-                <span className="text-xs text-slate-400">Update 08:42 WIB</span>
-              </div>
-              
-              <div className="space-y-3">
-                {criticalAreas.map((area) => (
-                  <div key={area.id} className={`flex items-center justify-between p-3 border ${area.style.border} ${area.style.bgLight} rounded-xl`}>
-                    <div className="flex items-center gap-3">
-                      <div className={`w-6 h-6 ${area.style.bgDark} text-white rounded-full flex items-center justify-center text-xs font-bold`}>
-                        {area.rank}
-                      </div>
-                      <span className="font-bold text-sm text-slate-700">{area.name}</span>
+              <div className="grid grid-cols-4 gap-3 mb-4">
+                {healthIcons.map((item) => {
+                  const isActive = activeHealthIcon === item.key;
+                  return (
+                    <div
+                      key={item.key}
+                      className={`p-3 rounded-2xl flex flex-col justify-center items-center gap-1.5 transition-all ${
+                        isActive
+                          ? 'bg-white text-[#0aa389] shadow-md scale-[1.03]'
+                          : 'bg-white/20 text-white/85'
+                      }`}
+                    >
+                      {item.icon}
+                      <span className="text-[10px] font-bold text-center leading-tight">{item.label}</span>
                     </div>
-                    <span className={`font-bold ${area.style.textDark} text-sm`}>
-                      AQI {area.aqi}
-                    </span>
+                  );
+                })}
+              </div>
+              <p className="text-center font-medium bg-white/20 py-2.5 px-3 rounded-xl text-sm">{healthInstruction}</p>
+            </div>
+
+            {/* Card 3: Rute Aman (Dengan Pilihan Asal & Tujuan) */}
+            <div className="bg-white rounded-3xl p-5 shadow-lg border border-teal-50 shrink-0">
+              <div className="flex justify-between items-center mb-3">
+                <h3 className="font-bold text-slate-800">Rute Aman</h3>
+                <span className="bg-[#0aa389] text-white text-[10px] font-bold px-2.5 py-1 rounded-full">
+                  {safeRoute.badge}
+                </span>
+              </div>
+
+              {/* Pemilih Asal (Lokasi Sekarang) & Tujuan */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4 bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 mb-1">Asal (Lokasi Sekarang)</label>
+                  <select
+                    value={selectedLocation}
+                    onChange={(e) => handleOriginChange(e.target.value)}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
+                  >
+                    {JAKARTA_STATIONS_LIST.map((st) => (
+                      <option key={st.id} value={st.name}>
+                        {st.id} - {st.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 mb-1">Tujuan (Kantor / Destinasi)</label>
+                  <select
+                    value={destinationLocation}
+                    onChange={(e) => handleDestinationChange(e.target.value)}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
+                  >
+                    {JAKARTA_STATIONS_LIST.map((st) => (
+                      <option key={st.id} value={st.name}>
+                        {st.id} - {st.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-3 mb-4">
+                {safeRoute.routes.map((route, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex items-start gap-3 p-3 rounded-xl border ${
+                      route.isRecommended ? 'bg-teal-50 border-teal-100' : 'border-slate-100'
+                    }`}
+                  >
+                    <div className={`${route.isRecommended ? 'bg-[#0aa389]' : 'bg-blue-400'} text-white p-1.5 rounded-full mt-0.5`}>
+                      {route.isRecommended ? <Navigation size={14} /> : <MapPin size={14} />}
+                    </div>
+                    <div>
+                      <p className="font-bold text-sm text-slate-800">{route.name}</p>
+                      <p className="text-xs text-slate-500">
+                        Estimasi {route.duration} &bull; Rata-rata PM2.5 {route.avgPm25}
+                      </p>
+                    </div>
                   </div>
                 ))}
               </div>
+
+              <Link
+                href="/heatmap"
+                className="w-full bg-[#0aa389] hover:bg-teal-600 text-white font-bold text-sm py-3 rounded-xl flex items-center justify-center gap-2 transition shadow-md"
+              >
+                <MapIcon size={17} />
+                Heatmap
+              </Link>
             </div>
 
+            {/* Card 4 (Khusus Admin): Government Agentic AI Control & Human-in-the-Loop */}
+            {isAdmin ? (
+              <div className="bg-white rounded-3xl p-5 shadow-lg border border-teal-50 shrink-0">
+                <div className="flex justify-between items-center mb-3 flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={18} className="text-[#0aa389]" />
+                    <h3 className="font-bold text-slate-800">Government Agentic AI Control (Admin)</h3>
+                  </div>
+                  <button
+                    onClick={handleSyncISPU}
+                    disabled={isSyncing}
+                    className="flex items-center gap-1.5 text-xs bg-slate-100 hover:bg-teal-50 text-teal-700 font-bold px-3.5 py-1.5 rounded-full transition cursor-pointer"
+                  >
+                    <RefreshCw size={13} className={isSyncing ? 'animate-spin' : ''} />
+                    {isSyncing ? 'Syncing...' : 'Sync'}
+                  </button>
+                </div>
+
+                {statusBanner && (
+                  <div className="mb-3 p-2.5 bg-teal-50 border border-teal-200 text-teal-800 text-xs rounded-xl font-medium">
+                    {statusBanner}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3 bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">Titik SPKU (Terparah di Atas)</label>
+                    <select
+                      value={targetStationId}
+                      onChange={(e) => setTargetStationId(e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 outline-none"
+                    >
+                      {adminStationOptions.map((st) => (
+                        <option key={st.stationId} value={st.stationId}>
+                          {st.stationId} ({st.locationName}){st.aqi ? ` • ISPU ${st.aqi}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">Luas Terdampak (km²)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={affectedArea}
+                      onChange={(e) => setAffectedArea(Number(e.target.value))}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">Sumber Polusi</label>
+                    <input
+                      type="text"
+                      value={pollutionSource}
+                      onChange={(e) => setPollutionSource(e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  onClick={handleAnalyzeStation}
+                  disabled={isAnalyzing}
+                  className="w-full bg-[#1c3547] hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-xs py-2.5 rounded-xl transition mb-4 cursor-pointer"
+                >
+                  {isAnalyzing ? 'Analyzing...' : 'Analyze'}
+                </button>
+
+                <div className="flex items-center justify-between mb-2 text-[11px] font-bold text-slate-500">
+                  <span>5 Titik Terparah &amp; Riwayat Validasi</span>
+                </div>
+
+                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
+                  {warningLogs.slice(0, 10).map((log) => (
+                    <div key={log.id} className="p-3 border border-slate-200 rounded-2xl bg-slate-50/70 text-xs space-y-1.5">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="font-bold text-slate-800">
+                          #{log.id} &bull; {log.station_id} ({log.location_name})
+                        </span>
+                        <span className="px-2 py-0.5 bg-red-100 text-red-700 rounded-full font-bold text-[10px]">
+                          {log.urgency_level} (Priority: {log.priority_index})
+                        </span>
+                      </div>
+                      <p className="text-slate-600"><strong>Instansi:</strong> {log.target_institution}</p>
+                      <p className="text-slate-600"><strong>Tindakan:</strong> {log.recommended_action}</p>
+                      <div className="flex justify-between items-center pt-1.5 border-t border-slate-200/70">
+                        {log.is_approved ? (
+                          <span className="inline-flex items-center gap-1 text-teal-600 font-bold">
+                            <CheckCircle2 size={14} /> Divalidasi oleh {log.approved_by}
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => handleApproveWarning(log.id)}
+                            className="px-3 py-1 bg-[#0aa389] hover:bg-teal-600 text-white font-bold rounded-lg transition cursor-pointer"
+                          >
+                            Verifikasi &amp; Kirim ke Instansi (Human-in-the-Loop)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="bg-white/85 rounded-3xl p-4 border border-teal-100 text-xs text-slate-500">
+                Masuk sebagai <strong>{currentUser?.username}</strong> (User Umum). Panel verifikasi &amp; eskalasi instansi pemerintah hanya tersedia untuk Admin Pemprov.
+              </div>
+            )}
           </div>
         </div>
-
       </div>
 
-      <style dangerouslySetInnerHTML={{__html: `
-        .custom-scrollbar::-webkit-scrollbar {
-          width: 6px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-          background-color: rgba(10, 163, 137, 0.2);
-          border-radius: 20px;
-        }
-      `}} />
+      <style dangerouslySetInnerHTML={{ __html: `
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background-color: rgba(10, 163, 137, 0.2); border-radius: 20px; }
+      ` }} />
     </div>
   );
 }

@@ -2,102 +2,79 @@ const { pool } = require('../config/pg');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
-// @desc    regist new suer 
-// @route   POST /api/auth/register
 const registerUser = async (req, res) => {
     try {
-        const { username, password } = req.body;
+        const username = (req.body.username || req.body.email || '').trim();
+        const { password } = req.body;
 
         if (!username || !password) {
-            return res.status(400).json({
-                success: false,
-                message: 'Username and password are required'
-            });
+            return res.status(400).json({ success: false, message: 'Username dan password wajib diisi' });
         }
 
-        // check if uname already exist
-        const userExists = await pool.query(
-            'SELECT id FROM users WHERE username = $1',
-            [username]
-        );
-
+        const userExists = await pool.query('SELECT id FROM users WHERE username = $1', [username]);
         if (userExists.rows.length > 0) {
-            return res.status(400).json({
-                success: false,
-                message: 'Username already exists'
-            });
+            return res.status(400).json({ success: false, message: 'Username sudah digunakan' });
         }
 
-        // hash pw before store it to postgre
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
 
-        const newUser = await pool.query(
-            'INSERT INTO users (username, password) VALUES ($1, $2) RETURNING id, username, created_at',
+        // User publik selalu mendapat role 'user'
+        const result = await pool.query(
+            `INSERT INTO users (username, password, role, institution)
+             VALUES ($1, $2, 'user', 'Masyarakat Umum')
+             RETURNING id, username, role, institution, created_at`,
             [username, hashedPassword]
         );
 
-        res.status(201).json({
-            success: true,
-            message: 'User registered successfully',
-            data: newUser.rows[0]
-        });
+        const newUser = result.rows[0];
+        const token = jwt.sign(
+            { id: newUser.id, username: newUser.username, role: newUser.role, institution: newUser.institution },
+            process.env.JWT_SECRET || 'default_secret',
+            { expiresIn: '1d' }
+        );
+
+        res.status(201).json({ success: true, message: 'Registrasi berhasil', token, user: newUser });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
     }
 };
 
-// @desc    Login with username & password
-// @route   POST /api/auth/login
 const loginUser = async (req, res) => {
     try {
-        const { username, password } = req.body;
+        const username = (req.body.username || req.body.email || '').trim();
+        const { password } = req.body;
 
         if (!username || !password) {
-            return res.status(400).json({
-                success: false,
-                message: 'Username and password are required'
-            });
+            return res.status(400).json({ success: false, message: 'Username dan password wajib diisi' });
         }
 
-        // find user based on username on postgre 
-        const result = await pool.query(
-            'SELECT * FROM users WHERE username = $1',
-            [username]
-        );
-
+        const result = await pool.query('SELECT * FROM users WHERE username = $1', [username]);
         if (result.rows.length === 0) {
-            return res.status(401).json({
-                success: false,
-                message: 'Invalid username or password'
-            });
+            return res.status(401).json({ success: false, message: 'Username atau password salah' });
         }
 
         const user = result.rows[0];
-
-        // match input pass with one in db
         const isMatch = await bcrypt.compare(password, user.password);
         if (!isMatch) {
-            return res.status(401).json({
-                success: false,
-                message: 'Invalid username or password'
-            });
+            return res.status(401).json({ success: false, message: 'Username atau password salah' });
         }
 
-        // create JWT Token
         const token = jwt.sign(
-            { id: user.id, username: user.username },
+            { id: user.id, username: user.username, role: user.role, institution: user.institution },
             process.env.JWT_SECRET || 'default_secret',
             { expiresIn: '1d' }
         );
 
         res.status(200).json({
             success: true,
-            message: 'Login successful',
+            message: 'Login berhasil',
             token,
             user: {
                 id: user.id,
-                username: user.username
+                username: user.username,
+                role: user.role,
+                institution: user.institution
             }
         });
     } catch (error) {
@@ -105,7 +82,4 @@ const loginUser = async (req, res) => {
     }
 };
 
-module.exports = {
-    registerUser,
-    loginUser
-};
+module.exports = { registerUser, loginUser };

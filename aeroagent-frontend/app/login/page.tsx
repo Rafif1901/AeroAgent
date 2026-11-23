@@ -1,80 +1,133 @@
-"use client"; // Wajib ditambahkan agar bisa menggunakan interaksi klik dan router
+"use client";
 
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Leaf, Mail, Lock, ArrowRight } from 'lucide-react';
+import { Leaf, User, Lock, ArrowRight } from 'lucide-react';
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
 export default function LoginPage() {
   const router = useRouter();
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
+  const [nextPath, setNextPath] = useState('/');
+  const [loading, setLoading] = useState(false);
 
-  // Fungsi untuk menangani saat tombol login diklik
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault(); // Mencegah halaman me-refresh bawaan browser
-    // Logika validasi backend nanti bisa ditaruh di sini
-    
-    // Arahkan ke halaman dashboard
-    router.push('/dashboard');
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('authRequired') === '1') {
+      setInfoMsg('Silakan masuk atau daftar akun terlebih dahulu untuk mengakses Dashboard & Heatmap.');
+    }
+    const next = params.get('next');
+    if (next && next.startsWith('/')) {
+      setNextPath(next);
+    }
+  }, []);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setLoading(true);
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      });
+      const data = await res.json();
+
+      if (res.ok && data.token) {
+        localStorage.setItem('aeroagent_token', data.token);
+        localStorage.setItem('aeroagent_user', JSON.stringify(data.user));
+        router.push(nextPath);
+      } else {
+        setErrorMsg(data.message || 'Username atau password salah');
+      }
+    } catch {
+      setErrorMsg('Gagal terhubung ke server backend (port 5000).');
+    } finally {
+      setLoading(false);
+    }
   };
+
+  const signupHref = nextPath !== '/' ? `/signup?next=${encodeURIComponent(nextPath)}` : '/signup';
 
   return (
     <div className="min-h-screen bg-[#F8FCFB] flex items-center justify-center p-6 font-sans">
       <div className="w-full max-w-md bg-white rounded-[2rem] p-8 shadow-2xl shadow-teal-900/10 border border-teal-50">
-        
-        {/* Logo & Header */}
         <div className="flex flex-col items-center mb-8">
           <Link href="/" className="flex items-center gap-2 text-teal-600 mb-6 hover:scale-105 transition-transform">
             <Leaf size={32} className="fill-current" />
             <span className="text-3xl font-bold tracking-tight text-slate-800">AeroAgent</span>
           </Link>
           <h1 className="text-2xl font-extrabold text-[#1c3547]">Selamat Datang Kembali</h1>
-          <p className="text-slate-500 text-sm mt-2">Masuk untuk memantau polusi dan rute amanmu.</p>
+          <p className="text-slate-500 text-sm mt-2">Masuk sebagai Masyarakat Umum atau Admin Pemprov.</p>
         </div>
 
-        {/* Form Login */}
+        {infoMsg && (
+          <div className="mb-4 p-3 bg-amber-50 border border-amber-200 text-amber-700 text-xs font-semibold rounded-xl text-center">
+            {infoMsg}
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-xs font-semibold rounded-xl text-center">
+            {errorMsg}
+          </div>
+        )}
+
         <form onSubmit={handleLogin} className="space-y-5">
           <div>
-            <label className="block text-sm font-bold text-slate-700 mb-1.5 ml-1">Email</label>
+            <label className="block text-sm font-bold text-slate-700 mb-1.5 ml-1">Username</label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
-                <Mail size={20} />
+                <User size={20} />
               </div>
-              <input 
-                type="email" 
+              <input
+                type="text"
                 required
-                placeholder="nama@email.com"
-                className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-none transition-all"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Contoh: adminExample123"
+                className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 outline-none text-slate-800"
               />
             </div>
           </div>
 
           <div>
-            <div className="flex justify-between items-center mb-1.5 ml-1 mr-1">
-              <label className="block text-sm font-bold text-slate-700">Password</label>
-              <a href="#" className="text-xs font-semibold text-teal-600 hover:text-teal-700">Lupa password?</a>
-            </div>
+            <label className="block text-sm font-bold text-slate-700 mb-1.5 ml-1">Password</label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
                 <Lock size={20} />
               </div>
-              <input 
-                type="password" 
+              <input
+                type="password"
                 required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-none transition-all"
+                className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 outline-none text-slate-800"
               />
             </div>
           </div>
 
-          <button type="submit" className="w-full flex items-center justify-center gap-2 py-3.5 mt-2 bg-[#0aa389] hover:bg-teal-600 text-white font-bold rounded-xl transition-all shadow-lg shadow-teal-500/30 hover:-translate-y-0.5">
-            Masuk Sekarang
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full flex items-center justify-center gap-2 py-3.5 mt-2 bg-[#0aa389] hover:bg-teal-600 disabled:opacity-50 text-white font-bold rounded-xl transition-all shadow-lg cursor-pointer"
+          >
+            {loading ? 'Memproses...' : 'Masuk Sekarang'}
             <ArrowRight size={18} />
           </button>
         </form>
 
         <p className="text-center text-sm text-slate-500 mt-8 font-medium">
           Belum punya akun?{' '}
-          <Link href="/signup" className="text-teal-600 font-bold hover:underline">
+          <Link href={signupHref} className="text-teal-600 font-bold hover:underline">
             Daftar di sini
           </Link>
         </p>
