@@ -2,39 +2,70 @@ const { pool } = require('../config/pg');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 const registerUser = async (req, res) => {
     try {
-        const username = (req.body.username || req.body.email || '').trim();
+        const username = String(req.body.username || '').trim();
+        const email = String(req.body.email || '').trim().toLowerCase();
         const { password } = req.body;
 
-        if (!username || !password) {
-            return res.status(400).json({ success: false, message: 'Username dan password wajib diisi' });
+        if (!username || !email || !password) {
+            return res.status(400).json({
+                success: false,
+                message: 'Username, email, dan password wajib diisi'
+            });
         }
 
-        const userExists = await pool.query('SELECT id FROM users WHERE username = $1', [username]);
-        if (userExists.rows.length > 0) {
+        if (!EMAIL_REGEX.test(email)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Format email tidak valid'
+            });
+        }
+
+        const existingUser = await pool.query(
+            'SELECT username, email FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($2)',
+            [email, username]
+        );
+
+        if (existingUser.rows.length > 0) {
+            const match = existingUser.rows[0];
+            if (match.email && match.email.toLowerCase() === email) {
+                return res.status(400).json({ success: false, message: 'Email sudah terdaftar' });
+            }
             return res.status(400).json({ success: false, message: 'Username sudah digunakan' });
         }
 
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
 
-        // User publik selalu mendapat role 'user'
         const result = await pool.query(
-            `INSERT INTO users (username, password, role, institution)
-             VALUES ($1, $2, 'user', 'Masyarakat Umum')
-             RETURNING id, username, role, institution, created_at`,
-            [username, hashedPassword]
+            `INSERT INTO users (username, email, password, role, institution)
+             VALUES ($1, $2, $3, 'user', 'Masyarakat Umum')
+             RETURNING id, username, email, role, institution, created_at`,
+            [username, email, hashedPassword]
         );
 
         const newUser = result.rows[0];
         const token = jwt.sign(
-            { id: newUser.id, username: newUser.username, role: newUser.role, institution: newUser.institution },
+            {
+                id: newUser.id,
+                username: newUser.username,
+                email: newUser.email,
+                role: newUser.role,
+                institution: newUser.institution
+            },
             process.env.JWT_SECRET || 'default_secret',
             { expiresIn: '1d' }
         );
 
-        res.status(201).json({ success: true, message: 'Registrasi berhasil', token, user: newUser });
+        res.status(201).json({
+            success: true,
+            message: 'Registrasi berhasil',
+            token,
+            user: newUser
+        });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
     }
@@ -42,26 +73,39 @@ const registerUser = async (req, res) => {
 
 const loginUser = async (req, res) => {
     try {
-        const username = (req.body.username || req.body.email || '').trim();
+        const identifier = String(req.body.email || req.body.identifier || req.body.username || '').trim();
         const { password } = req.body;
 
-        if (!username || !password) {
-            return res.status(400).json({ success: false, message: 'Username dan password wajib diisi' });
+        if (!identifier || !password) {
+            return res.status(400).json({
+                success: false,
+                message: 'Email/Username dan password wajib diisi'
+            });
         }
 
-        const result = await pool.query('SELECT * FROM users WHERE username = $1', [username]);
+        const result = await pool.query(
+            'SELECT * FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($1) LIMIT 1',
+            [identifier]
+        );
+
         if (result.rows.length === 0) {
-            return res.status(401).json({ success: false, message: 'Username atau password salah' });
+            return res.status(401).json({ success: false, message: 'Email/Username atau password salah' });
         }
 
         const user = result.rows[0];
         const isMatch = await bcrypt.compare(password, user.password);
         if (!isMatch) {
-            return res.status(401).json({ success: false, message: 'Username atau password salah' });
+            return res.status(401).json({ success: false, message: 'Email/Username atau password salah' });
         }
 
         const token = jwt.sign(
-            { id: user.id, username: user.username, role: user.role, institution: user.institution },
+            {
+                id: user.id,
+                username: user.username,
+                email: user.email,
+                role: user.role,
+                institution: user.institution
+            },
             process.env.JWT_SECRET || 'default_secret',
             { expiresIn: '1d' }
         );
@@ -73,6 +117,7 @@ const loginUser = async (req, res) => {
             user: {
                 id: user.id,
                 username: user.username,
+                email: user.email,
                 role: user.role,
                 institution: user.institution
             }

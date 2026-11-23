@@ -107,7 +107,8 @@ Kembalikan HANYA format JSON:
                 warning_message: `Peringatan Kualitas Udara (${urgency_level}) di ${locationName || stationId}: ISPU PM2.5 mencapai ${pm25} dengan sumber dominan ${pollutionSource}.`
             };
         }
-
+        await pool.query('DELETE FROM warning_logs WHERE station_id = $1', [stationId]);
+        
         const savedLog = await pool.query(
             `INSERT INTO warning_logs 
             (station_id, location_name, severity_score, affected_area, pollution_source, priority_index, urgency_level, target_institution, recommended_action, warning_message) 
@@ -133,11 +134,11 @@ Kembalikan HANYA format JSON:
 // @route   GET /api/dashboard/overview
 const getDashboardOverview = async (req, res) => {
     try {
-        const warningsResult = await pool.query(
+const warningsResult = await pool.query(
     `SELECT * FROM warning_logs
      WHERE station_id LIKE 'DKI%'
-     ORDER BY is_approved ASC, priority_index DESC, created_at DESC
-     LIMIT 20`
+     ORDER BY priority_index DESC, id ASC
+     LIMIT 5`
 );
         const buckets = await Telemetry.find().sort({ bucketDate: -1 });
         const stationMap = new Map();

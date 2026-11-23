@@ -3,13 +3,13 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Leaf, User, Lock, ArrowRight } from 'lucide-react';
+import { Leaf, Mail, Lock, ArrowRight } from 'lucide-react';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
 export default function LoginPage() {
   const router = useRouter();
-  const [username, setUsername] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
@@ -36,7 +36,7 @@ export default function LoginPage() {
       const res = await fetch(`${API_BASE_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify({ email: identifier, password })
       });
       const data = await res.json();
 
@@ -45,7 +45,7 @@ export default function LoginPage() {
         localStorage.setItem('aeroagent_user', JSON.stringify(data.user));
         router.push(nextPath);
       } else {
-        setErrorMsg(data.message || 'Username atau password salah');
+        setErrorMsg(data.message || 'Email/Username atau password salah');
       }
     } catch {
       setErrorMsg('Gagal terhubung ke server backend (port 5000).');
@@ -82,17 +82,17 @@ export default function LoginPage() {
 
         <form onSubmit={handleLogin} className="space-y-5">
           <div>
-            <label className="block text-sm font-bold text-slate-700 mb-1.5 ml-1">Username</label>
+            <label className="block text-sm font-bold text-slate-700 mb-1.5 ml-1">Email atau Username</label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
-                <User size={20} />
+                <Mail size={20} />
               </div>
               <input
                 type="text"
                 required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Contoh: adminExample123"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="admin123@gmail.com"
                 className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 outline-none text-slate-800"
               />
             </div>

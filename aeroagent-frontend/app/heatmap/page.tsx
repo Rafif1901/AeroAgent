@@ -4,8 +4,11 @@ import React, { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, LayoutDashboard, RefreshCw, X, Clock, Layers, LogOut } from 'lucide-react';
+import {
+  ArrowLeft, LayoutDashboard, RefreshCw, X, Clock, Layers, LogOut, Satellite, Map as MapIcon
+} from 'lucide-react';
 import { getIspuVisual, type StationPoint } from '../components/ispuUtils';
+import type { MapViewMode } from '../components/JakartaHeatMap';
 
 const JakartaHeatMap = dynamic(() => import('../components/JakartaHeatMap'), {
   ssr: false,
@@ -23,6 +26,7 @@ export default function HeatmapPage() {
   const [isAuthChecked, setIsAuthChecked] = useState(false);
   const [currentUser, setCurrentUser] = useState<{ username: string; role: string } | null>(null);
 
+  const [mapMode, setMapMode] = useState<MapViewMode>('satellite');
   const [stations, setStations] = useState<StationPoint[]>([]);
   const [selectedStation, setSelectedStation] = useState<StationPoint | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>('');
@@ -110,22 +114,52 @@ export default function HeatmapPage() {
     <div className="relative w-screen h-screen overflow-hidden bg-slate-900 font-sans">
       {/* HEADER FLOATING NAVIGATION */}
       <div className="absolute top-4 left-4 right-4 z-[1000] flex flex-wrap items-center justify-between gap-3 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-2 bg-white/95 backdrop-blur-md px-4 py-2.5 rounded-2xl shadow-xl border border-white/60">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-700 hover:text-[#0aa389] transition"
-          >
-            <ArrowLeft size={16} />
-            Home
-          </Link>
-          <span className="text-slate-300">|</span>
-          <Link
-            href="/dashboard"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#0aa389] hover:bg-teal-600 text-white text-xs sm:text-sm font-bold rounded-xl transition"
-          >
-            <LayoutDashboard size={15} />
-            Dashboard
-          </Link>
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 bg-white/95 backdrop-blur-md px-4 py-2.5 rounded-2xl shadow-xl border border-white/60">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-700 hover:text-[#0aa389] transition"
+            >
+              <ArrowLeft size={16} />
+              Home
+            </Link>
+            <span className="text-slate-300">|</span>
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#0aa389] hover:bg-teal-600 text-white text-xs sm:text-sm font-bold rounded-xl transition"
+            >
+              <LayoutDashboard size={15} />
+              Dashboard
+            </Link>
+          </div>
+
+          {/* TOGGLE MAP VIEW: SATELLITE vs MAPS */}
+          <div className="flex items-center bg-white/95 backdrop-blur-md p-1 rounded-2xl shadow-xl border border-white/60">
+            <button
+              type="button"
+              onClick={() => setMapMode('satellite')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                mapMode === 'satellite'
+                  ? 'bg-[#1c3547] text-white shadow'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Satellite size={14} />
+              Satellite
+            </button>
+            <button
+              type="button"
+              onClick={() => setMapMode('maps')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                mapMode === 'maps'
+                  ? 'bg-[#1c3547] text-white shadow'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <MapIcon size={14} />
+              Maps
+            </button>
+          </div>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-3 bg-white/95 backdrop-blur-md px-4 py-2.5 rounded-2xl shadow-xl border border-white/60">
@@ -136,7 +170,7 @@ export default function HeatmapPage() {
           {lastUpdated && (
             <div className="hidden md:flex items-center gap-1 text-xs text-slate-500 border-l border-slate-200 pl-3">
               <Clock size={14} />
-              <span>Update: {lastUpdated} (Acak tiap 5 mnt)</span>
+              <span>Update: {lastUpdated} (Tiap 10 mnt)</span>
             </div>
           )}
           <button
@@ -171,6 +205,7 @@ export default function HeatmapPage() {
         stations={stations}
         selectedStationId={selectedStation?.stationId || null}
         onSelectStation={(st) => setSelectedStation(st)}
+        mapMode={mapMode}
       />
 
       {/* LEGENDA SKALA WARNA ISPU */}

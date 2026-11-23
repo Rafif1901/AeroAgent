@@ -6,7 +6,7 @@ const csv = require('csv-parser');
 const path = require('path');
 
 let lastRandomizedAt = null;
-const RANDOMIZE_INTERVAL_MS = 5 * 60 * 1000; // 5 menit
+const RANDOMIZE_INTERVAL_MS = 10 * 60 * 1000; // 10 menit
 
 const classifyISPU = (val) => {
     if (val <= 50) return 'BAIK';
@@ -59,13 +59,10 @@ const buildUrgentWarningPayload = (st) => {
     };
 };
 
-// Sinkronkan antrean 5 titik terparah ke tabel PostgreSQL warning_logs agar siap divalidasi Admin
+// Reset total warning_logs setiap siklus 10 menit agar HANYA menyimpan 5 titik terparah saat ini
 const refreshTop5UrgentWarnings = async (stationSnapshots) => {
-    // 1. Bersihkan log lama non-DKI1..DKI15 (misal SPKU-JKT-SEL Cilandak) & antrean unapproved siklus sebelumnya
-    await pool.query(`DELETE FROM warning_logs WHERE station_id NOT LIKE 'DKI%'`);
-    await pool.query(`DELETE FROM warning_logs`);
+    await pool.query(`TRUNCATE TABLE warning_logs RESTART IDENTITY`);
 
-    // 2. Ambil 5 titik dengan ISPU tertinggi saat ini
     const top5Worst = [...stationSnapshots]
         .sort((a, b) => b.ispuMax - a.ispuMax)
         .slice(0, 5);
@@ -181,8 +178,7 @@ const randomizeISPUFromCSV = async () => {
                     latitude: meta.latitude,
                     longitude: meta.longitude
                 },
-                $inc: { count: 1 },
-                $push: { readings: { $each: [readingData], $slice: -24 } }
+                $inc: { count: 1 },$push: { readings: { $each: [readingData],$slice: -24 } }
             },
             { upsert: true, new: true }
         );
@@ -204,7 +200,6 @@ const randomizeISPUFromCSV = async () => {
         });
     }
 
-    // Perbarui antrean 5 titik terparah yang siap divalidasi Admin
     await refreshTop5UrgentWarnings(currentSnapshots);
 
     lastRandomizedAt = now.toISOString();
@@ -247,8 +242,7 @@ const addTelemetryData = async (req, res) => {
                     latitude: meta.latitude,
                     longitude: meta.longitude
                 },
-                $inc: { count: 1 },
-                $push: { readings: { $each: [readingData], $slice: -24 } }
+                $inc: { count: 1 },$push: { readings: { $each: [readingData],$slice: -24 } }
             },
             { upsert: true, new: true }
         );

@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   ThumbsUp, ThumbsDown,
   MapPin, Navigation, Footprints, Smartphone, Home, Shield,
-  RefreshCw, CheckCircle2, Sparkles, ArrowLeft, Map as MapIcon, LogOut
+  RefreshCw, CheckCircle2, Sparkles, ArrowLeft, Map as MapIcon, LogOut, Clock
 } from 'lucide-react';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
@@ -118,7 +118,6 @@ const computeSafeRoute = (stations: StationOverview[], origin: StationOverview, 
 
   const baseDuration = Math.max(12, Math.round(distKm * 3.1));
 
-  // Cari stasiun transit paling bersih selain asal & tujuan
   const others = stations
     .filter((s) => s.stationId !== origin.stationId && s.stationId !== dest.stationId)
     .sort((a, b) => (a.latestReading?.pm25 ?? a.aqi) - (b.latestReading?.pm25 ?? b.aqi));
@@ -155,7 +154,7 @@ const computeSafeRoute = (stations: StationOverview[], origin: StationOverview, 
 export default function DashboardPage() {
   const router = useRouter();
   const [isAuthChecked, setIsAuthChecked] = useState(false);
-  const [currentUser, setCurrentUser] = useState<{ username: string; role: string } | null>(null);
+  const [currentUser, setCurrentUser] = useState<{ username: string; email?: string; role: string } | null>(null);
   const isAdmin = currentUser?.role === 'admin';
 
   const [allStations, setAllStations] = useState<StationOverview[]>([]);
@@ -237,7 +236,6 @@ export default function DashboardPage() {
     router.push('/');
   };
 
-  // Sinkronisasi dropdown Asal agar tidak pernah sama persis dengan Tujuan
   const handleOriginChange = (newOrigin: string) => {
     setSelectedLocation(newOrigin);
     if (newOrigin === destinationLocation) {
@@ -691,7 +689,7 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* KOLOM KANAN: METRICS + HEALTH + RUTE AMAN + ADMIN */}
+        {/* KOLOM KANAN: METRICS + HEALTH + RUTE AMAN + 5 TITIK TERPARAH */}
         <div className="overflow-y-auto h-[86vh] pr-2 custom-scrollbar pb-6">
           <div className="flex flex-col gap-4">
             {/* Card 1: Hero Location */}
@@ -774,7 +772,6 @@ export default function DashboardPage() {
                 </span>
               </div>
 
-              {/* Pemilih Asal (Lokasi Sekarang) & Tujuan */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4 bg-slate-50 p-3 rounded-2xl border border-slate-100">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 mb-1">Asal (Lokasi Sekarang)</label>
@@ -836,7 +833,7 @@ export default function DashboardPage() {
               </Link>
             </div>
 
-            {/* Card 4 (Khusus Admin): Government Agentic AI Control & Human-in-the-Loop */}
+            {/* Card 4: 5 Titik Terparah (Admin: Kontrol & Validasi | User Umum: Pantauan Status Read-Only) */}
             {isAdmin ? (
               <div className="bg-white rounded-3xl p-5 shadow-lg border border-teal-50 shrink-0">
                 <div className="flex justify-between items-center mb-3 flex-wrap gap-2">
@@ -905,15 +902,15 @@ export default function DashboardPage() {
                 </button>
 
                 <div className="flex items-center justify-between mb-2 text-[11px] font-bold text-slate-500">
-                  <span>5 Titik Terparah &amp; Riwayat Validasi</span>
+                  <span>5 Titik Terparah (Siklus 10 Menit)</span>
                 </div>
 
                 <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
-                  {warningLogs.slice(0, 10).map((log) => (
+                  {warningLogs.slice(0, 5).map((log, idx) => (
                     <div key={log.id} className="p-3 border border-slate-200 rounded-2xl bg-slate-50/70 text-xs space-y-1.5">
                       <div className="flex justify-between items-center gap-2">
                         <span className="font-bold text-slate-800">
-                          #{log.id} &bull; {log.station_id} ({log.location_name})
+                          {idx + 1}. {log.station_id} ({log.location_name})
                         </span>
                         <span className="px-2 py-0.5 bg-red-100 text-red-700 rounded-full font-bold text-[10px]">
                           {log.urgency_level} (Priority: {log.priority_index})
@@ -940,8 +937,44 @@ export default function DashboardPage() {
                 </div>
               </div>
             ) : (
-              <div className="bg-white/85 rounded-3xl p-4 border border-teal-100 text-xs text-slate-500">
-                Masuk sebagai <strong>{currentUser?.username}</strong> (User Umum). Panel verifikasi &amp; eskalasi instansi pemerintah hanya tersedia untuk Admin Pemprov.
+              <div className="bg-white rounded-3xl p-5 shadow-lg border border-teal-50 shrink-0">
+                <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={18} className="text-[#0aa389]" />
+                    <h3 className="font-bold text-slate-800">5 Titik Terparah Saat Ini</h3>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-400">
+                    Update tiap 10 menit
+                  </span>
+                </div>
+
+                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
+                  {warningLogs.slice(0, 5).map((log, idx) => (
+                    <div key={log.id} className="p-3 border border-slate-200 rounded-2xl bg-slate-50/70 text-xs space-y-1.5">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="font-bold text-slate-800">
+                          {idx + 1}. {log.station_id} ({log.location_name})
+                        </span>
+                        <span className="px-2 py-0.5 bg-red-100 text-red-700 rounded-full font-bold text-[10px]">
+                          {log.urgency_level} (Priority: {log.priority_index})
+                        </span>
+                      </div>
+                      <p className="text-slate-600"><strong>Instansi Terkait:</strong> {log.target_institution}</p>
+                      <p className="text-slate-600"><strong>Rekomendasi Penanganan:</strong> {log.recommended_action}</p>
+                      <div className="pt-1.5 border-t border-slate-200/70">
+                        {log.is_approved ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-teal-50 text-teal-700 font-bold rounded-lg">
+                            <CheckCircle2 size={14} /> Sudah Divalidasi Admin ({log.approved_by})
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 text-amber-700 font-bold rounded-lg">
+                            <Clock size={14} /> Belum Divalidasi (Menunggu Verifikasi Admin)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

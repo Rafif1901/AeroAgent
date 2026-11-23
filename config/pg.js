@@ -18,6 +18,7 @@ const connectPG = async () => {
             CREATE TABLE IF NOT EXISTS users (
                 id SERIAL PRIMARY KEY,
                 username VARCHAR(50) UNIQUE NOT NULL,
+                email VARCHAR(100),
                 password VARCHAR(255) NOT NULL,
                 role VARCHAR(20) DEFAULT 'user',
                 institution VARCHAR(100) DEFAULT 'Masyarakat Umum',
@@ -25,35 +26,47 @@ const connectPG = async () => {
             );
         `);
 
-        // 2. Migrasi aman untuk tabel users lama yang belum punya kolom role & institution
+        // 2. Migrasi aman untuk tabel users lama
         await client.query(`
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(100);
             ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'user';
             ALTER TABLE users ADD COLUMN IF NOT EXISTS institution VARCHAR(100) DEFAULT 'Masyarakat Umum';
             ALTER TABLE users ALTER COLUMN role SET DEFAULT 'user';
             ALTER TABLE users ALTER COLUMN institution SET DEFAULT 'Masyarakat Umum';
             UPDATE users SET role = 'user' WHERE role IS NULL;
             UPDATE users SET institution = 'Masyarakat Umum' WHERE institution IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique_idx ON users (LOWER(email)) WHERE email IS NOT NULL;
         `);
 
-        // 3. Auto-seed akun dummy Admin Pemerintah
-        const adminUsername = 'adminExample123';
+        // 3. Auto-seed akun dummy Admin Instansi Pemerintah (DLH DKI Jakarta)
+        const adminUsername = 'Admin DLH DKI Jakarta';
+        const adminEmail = 'admin123@gmail.com';
         const adminPassword = 'adminPassword123';
-        const existingAdmin = await client.query('SELECT id FROM users WHERE username = $1', [adminUsername]);
+        const adminInstitution = 'Dinas Lingkungan Hidup (DLH) DKI Jakarta';
+
+        const existingAdmin = await client.query(
+            `SELECT id FROM users WHERE LOWER(email) = LOWER($1) OR username IN ($2, 'adminExample123') LIMIT 1`,
+            [adminEmail, adminUsername]
+        );
+
+        const salt = await bcrypt.genSalt(10);
+        const hashedPassword = await bcrypt.hash(adminPassword, salt);
 
         if (existingAdmin.rows.length === 0) {
-            const salt = await bcrypt.genSalt(10);
-            const hashedPassword = await bcrypt.hash(adminPassword, salt);
             await client.query(
-                `INSERT INTO users (username, password, role, institution)
-                 VALUES ($1, $2, 'admin', 'DLH Pemprov DKI Jakarta')`,
-                [adminUsername, hashedPassword]
+                `INSERT INTO users (username, email, password, role, institution)
+                 VALUES ($1, $2, $3, 'admin', $4)`,
+                [adminUsername, adminEmail, hashedPassword, adminInstitution]
             );
-            console.log(`Dummy Admin seeded -> username: ${adminUsername}`);
+            console.log(`Dummy Admin seeded -> ${adminUsername} (${adminEmail})`);
         } else {
             await client.query(
-                `UPDATE users SET role = 'admin', institution = 'DLH Pemprov DKI Jakarta' WHERE username = $1`,
-                [adminUsername]
+                `UPDATE users
+                 SET username = $1, email = $2, password = $3, role = 'admin', institution = $4
+                 WHERE id = $5`,
+                [adminUsername, adminEmail, hashedPassword, adminInstitution, existingAdmin.rows[0].id]
             );
+            console.log(`Dummy Admin synced -> ${adminUsername} (${adminEmail})`);
         }
 
         // 4. Tabel Warning & Priority Logs (Agent 2, 3, 4 + Human-in-the-Loop)
