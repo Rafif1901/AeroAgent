@@ -38,21 +38,23 @@ const connectPG = async () => {
             CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique_idx ON users (LOWER(email)) WHERE email IS NOT NULL;
         `);
 
-        // 3. Auto-seed akun dummy Admin Instansi Pemerintah (DLH DKI Jakarta)
+        // 3. Auto-seed akun dummy Admin Instansi Pemerintah (aman dari duplikat username/email)
         const adminUsername = 'Admin DLH DKI Jakarta';
         const adminEmail = 'admin123@gmail.com';
         const adminPassword = 'adminPassword123';
         const adminInstitution = 'Dinas Lingkungan Hidup (DLH) DKI Jakarta';
 
-        const existingAdmin = await client.query(
-            `SELECT id FROM users WHERE LOWER(email) = LOWER($1) OR username IN ($2, 'adminExample123') LIMIT 1`,
+        const matchingAdmins = await client.query(
+            `SELECT id, username, email FROM users
+             WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($2) OR username = 'adminExample123'
+             ORDER BY id ASC`,
             [adminEmail, adminUsername]
         );
 
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(adminPassword, salt);
 
-        if (existingAdmin.rows.length === 0) {
+        if (matchingAdmins.rows.length === 0) {
             await client.query(
                 `INSERT INTO users (username, email, password, role, institution)
                  VALUES ($1, $2, $3, 'admin', $4)`,
@@ -60,11 +62,19 @@ const connectPG = async () => {
             );
             console.log(`Dummy Admin seeded -> ${adminUsername} (${adminEmail})`);
         } else {
+            const primaryId = matchingAdmins.rows[0].id;
+
+            // Hapus baris duplikat yang bentrok terlebih dahulu sebelum UPDATE
+            if (matchingAdmins.rows.length > 1) {
+                const duplicateIds = matchingAdmins.rows.slice(1).map((r) => r.id);
+                await client.query(`DELETE FROM users WHERE id = ANY($1::int[])`, [duplicateIds]);
+            }
+
             await client.query(
                 `UPDATE users
                  SET username = $1, email = $2, password = $3, role = 'admin', institution = $4
                  WHERE id = $5`,
-                [adminUsername, adminEmail, hashedPassword, adminInstitution, existingAdmin.rows[0].id]
+                [adminUsername, adminEmail, hashedPassword, adminInstitution, primaryId]
             );
             console.log(`Dummy Admin synced -> ${adminUsername} (${adminEmail})`);
         }

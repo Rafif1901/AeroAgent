@@ -8,6 +8,19 @@ import {
   MapPin, Navigation, Footprints, Smartphone, Home, Shield,
   RefreshCw, CheckCircle2, Sparkles, ArrowLeft, Map as MapIcon, LogOut, Clock
 } from 'lucide-react';
+import {
+  JAKARTA_CITIES,
+  JAKARTA_KECAMATAN_BY_CITY,
+  type JakartaCity
+} from '../components/jakartaLocations';
+import {
+  calculateEffectiveRoute,
+  loadRouteSelection,
+  saveRouteSelection,
+  DEFAULT_ROUTE_SELECTION,
+  type EffectiveRouteResult,
+  type SavedRouteSelection
+} from '../components/routeUtils';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
@@ -71,95 +84,47 @@ interface StationOverview {
 
 type HealthIconKey = 'mask' | 'outdoor' | 'monitor' | 'indoor';
 
-const getDynamicHealthRecommendation = (aqi: number, locationName: string): { activeIcon: HealthIconKey; text: string } => {
+const getDynamicHealthRecommendation = (aqi: number, loc: string): { activeIcon: HealthIconKey; text: string } => {
   if (aqi <= 50) {
     return {
       activeIcon: 'outdoor',
-      text: `Udara di ${locationName} tergolong BAIK (ISPU ${aqi}). Aman untuk olahraga dan beraktivitas di luar ruangan tanpa masker.`
+      text: `Udara di ${loc} tergolong BAIK (ISPU ${aqi}). Aman untuk olahraga dan beraktivitas di luar ruangan tanpa masker.`
     };
   }
   if (aqi <= 100) {
     return {
       activeIcon: 'monitor',
-      text: `Udara di ${locationName} kategori SEDANG (ISPU ${aqi}). Aktivitas luar masih aman, kelompok sensitif disarankan memantau kualitas udara.`
+      text: `Udara di ${loc} kategori SEDANG (ISPU ${aqi}). Aktivitas luar masih aman, kelompok sensitif disarankan memantau kualitas udara.`
     };
   }
   if (aqi <= 199) {
     return {
       activeIcon: 'mask',
-      text: `Udara di ${locationName} TIDAK SEHAT (ISPU ${aqi}). Wajib gunakan masker KN95/N95 dan kurangi aktivitas berat di luar ruangan.`
+      text: `Udara di ${loc} TIDAK SEHAT (ISPU ${aqi}). Wajib gunakan masker KN95/N95 dan kurangi aktivitas berat di luar ruangan.`
     };
   }
   return {
     activeIcon: 'indoor',
-    text: `Peringatan! Udara di ${locationName} SANGAT TIDAK SEHAT (ISPU ${aqi}). Tetap di dalam ruangan, tutup ventilasi, dan gunakan air purifier.`
-  };
-};
-
-const haversineKm = (lat1: number, lon1: number, lat2: number, lon2: number) => {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const R = 6371;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-};
-
-const computeSafeRoute = (stations: StationOverview[], origin: StationOverview, dest: StationOverview) => {
-  const originPm = origin.latestReading?.pm25 ?? origin.aqi;
-  const destPm = dest.latestReading?.pm25 ?? dest.aqi;
-
-  const distKm =
-    origin.latitude && origin.longitude && dest.latitude && dest.longitude
-      ? Math.max(2.5, haversineKm(origin.latitude, origin.longitude, dest.latitude, dest.longitude))
-      : 7.5;
-
-  const baseDuration = Math.max(12, Math.round(distKm * 3.1));
-
-  const others = stations
-    .filter((s) => s.stationId !== origin.stationId && s.stationId !== dest.stationId)
-    .sort((a, b) => (a.latestReading?.pm25 ?? a.aqi) - (b.latestReading?.pm25 ?? b.aqi));
-
-  const cleanestVia = others[0];
-  const busiestVia = others[others.length - 1];
-
-  const cleanPm = cleanestVia ? cleanestVia.latestReading?.pm25 ?? cleanestVia.aqi : Math.round(originPm * 0.8);
-  const busyPm = busiestVia ? busiestVia.latestReading?.pm25 ?? busiestVia.aqi : Math.round(originPm * 1.1);
-
-  const recPm = Math.max(12, Math.round((originPm + cleanPm + destPm) / 3));
-  const altPm = Math.max(recPm + 7, Math.round((originPm + busyPm + destPm) / 3));
-  const diffPct = Math.max(5, Math.round(((altPm - recPm) / Math.max(1, altPm)) * 100));
-
-  return {
-    badge: `PM2.5 lebih rendah ${diffPct}%`,
-    routes: [
-      {
-        name: `1. ${origin.locationName} → ${dest.locationName}${cleanestVia ? ` (via ${cleanestVia.locationName})` : ''}`,
-        duration: `${baseDuration} menit`,
-        avgPm25: `${recPm} µg/m³`,
-        isRecommended: true
-      },
-      {
-        name: `Alternatif: ${origin.locationName} → ${dest.locationName} (via Arteri ${origin.region || 'DKI Jakarta'})`,
-        duration: `${baseDuration + 6} menit`,
-        avgPm25: `${altPm} µg/m³`,
-        isRecommended: false
-      }
-    ]
+    text: `Peringatan! Udara di ${loc} SANGAT TIDAK SEHAT (ISPU ${aqi}). Tetap di dalam ruangan, tutup ventilasi, dan gunakan air purifier.`
   };
 };
 
 export default function DashboardPage() {
   const router = useRouter();
   const [isAuthChecked, setIsAuthChecked] = useState(false);
-  const [currentUser, setCurrentUser] = useState<{ username: string; email?: string; role: string } | null>(null);
+  const [currentUser, setCurrentUser] = useState<{
+    username: string;
+    email?: string;
+    role: string;
+    institution?: string;
+  } | null>(null);
   const isAdmin = currentUser?.role === 'admin';
 
   const [allStations, setAllStations] = useState<StationOverview[]>([]);
   const [selectedLocation, setSelectedLocation] = useState('Bundaran HI');
-  const [destinationLocation, setDestinationLocation] = useState('Kebayoran Baru / Senayan');
+  const [routeSelection, setRouteSelection] = useState<SavedRouteSelection>(DEFAULT_ROUTE_SELECTION);
+  const [effectiveRoute, setEffectiveRoute] = useState<EffectiveRouteResult | null>(null);
+  const [isCalculatingRoute, setIsCalculatingRoute] = useState(false);
 
   const [airQuality, setAirQuality] = useState({
     location: 'Bundaran HI, Jakarta Pusat',
@@ -170,28 +135,15 @@ export default function DashboardPage() {
     windSpeed: '2.1km/h',
     humidity: '78%'
   });
-
-  const [healthInstruction, setHealthInstruction] = useState(
-    'Memuat rekomendasi kesehatan sesuai lokasi terpilih...'
-  );
+  const [healthInstruction, setHealthInstruction] = useState('Memuat rekomendasi kesehatan sesuai lokasi terpilih...');
   const [activeHealthIcon, setActiveHealthIcon] = useState<HealthIconKey>('monitor');
 
-  const [safeRoute, setSafeRoute] = useState({
-    badge: 'PM2.5 lebih rendah 15%',
-    routes: [
-      { name: '1. Bundaran HI → Kebayoran Baru / Senayan', duration: '22 menit', avgPm25: '44 µg/m³', isRecommended: true },
-      { name: 'Alternatif: Bundaran HI → Kebayoran Baru / Senayan (via Arteri Jakarta Pusat)', duration: '28 menit', avgPm25: '52 µg/m³', isRecommended: false }
-    ]
-  });
-
-  // Chatbot state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputMessage, setInputMessage] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [feedbackReason, setFeedbackReason] = useState<Record<number, string>>({});
   const [feedbackComment, setFeedbackComment] = useState<Record<number, string>>({});
 
-  // Admin Agentic AI state
   const [warningLogs, setWarningLogs] = useState<WarningLog[]>([]);
   const [targetStationId, setTargetStationId] = useState('DKI1');
   const [hasInitAdminTarget, setHasInitAdminTarget] = useState(false);
@@ -202,7 +154,6 @@ export default function DashboardPage() {
   const [statusBanner, setStatusBanner] = useState('');
   const [connectionWarning, setConnectionWarning] = useState('');
 
-  // AUTH GUARD: Wajib login sebelum masuk ke Dashboard
   useEffect(() => {
     const token = localStorage.getItem('aeroagent_token');
     const saved = localStorage.getItem('aeroagent_user');
@@ -210,9 +161,9 @@ export default function DashboardPage() {
       router.replace('/login?authRequired=1&next=/dashboard');
       return;
     }
-
     try {
       setCurrentUser(JSON.parse(saved));
+      setRouteSelection(loadRouteSelection());
       setIsAuthChecked(true);
     } catch {
       localStorage.removeItem('aeroagent_token');
@@ -236,37 +187,36 @@ export default function DashboardPage() {
     router.push('/');
   };
 
-  const handleOriginChange = (newOrigin: string) => {
-    setSelectedLocation(newOrigin);
-    if (newOrigin === destinationLocation) {
-      const fallbackDest = JAKARTA_STATIONS_LIST.find((s) => s.name !== newOrigin)?.name || 'Bundaran HI';
-      setDestinationLocation(fallbackDest);
-    }
+  const updateRouteSelection = (next: SavedRouteSelection) => {
+    setRouteSelection(next);
+    saveRouteSelection(next);
   };
 
-  const handleDestinationChange = (newDest: string) => {
-    setDestinationLocation(newDest);
-    if (newDest === selectedLocation) {
-      const fallbackOrigin = JAKARTA_STATIONS_LIST.find((s) => s.name !== newDest)?.name || 'Bundaran HI';
-      setSelectedLocation(fallbackOrigin);
-    }
+  const handleOriginCityChange = (city: JakartaCity) => {
+    updateRouteSelection({
+      ...routeSelection,
+      originCity: city,
+      originKecamatan: JAKARTA_KECAMATAN_BY_CITY[city][0].name
+    });
+  };
+
+  const handleDestCityChange = (city: JakartaCity) => {
+    updateRouteSelection({
+      ...routeSelection,
+      destCity: city,
+      destKecamatan: JAKARTA_KECAMATAN_BY_CITY[city][0].name
+    });
   };
 
   const fetchDashboardOverview = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE_URL}/dashboard/overview`);
-      if (!res.ok) throw new Error('Backend merespons error');
+      if (!res.ok) throw new Error('Backend error');
       const data = await res.json();
-
       setConnectionWarning('');
-
       if (data.success && data.summary) {
-        if (Array.isArray(data.summary.allStations)) {
-          setAllStations(data.summary.allStations);
-        }
-        if (Array.isArray(data.summary.latestWarningsAndActions)) {
-          setWarningLogs(data.summary.latestWarningsAndActions);
-        }
+        if (Array.isArray(data.summary.allStations)) setAllStations(data.summary.allStations);
+        if (Array.isArray(data.summary.latestWarningsAndActions)) setWarningLogs(data.summary.latestWarningsAndActions);
       }
     } catch {
       setConnectionWarning('Server backend (port 5000) belum aktif. Jalankan "node server.js" di folder backend.');
@@ -280,10 +230,8 @@ export default function DashboardPage() {
     return () => clearInterval(timer);
   }, [isAuthChecked, fetchDashboardOverview]);
 
-  // Update otomatis Card Air Quality, Health Recommendation, Rute Aman & Default Titik Terparah Admin
   useEffect(() => {
     if (allStations.length === 0) return;
-
     if (!hasInitAdminTarget) {
       setTargetStationId(allStations[0].stationId);
       setHasInitAdminTarget(true);
@@ -294,12 +242,7 @@ export default function DashboardPage() {
       allStations.find((s) => s.locationName.toLowerCase().includes(selectedLocation.toLowerCase())) ||
       allStations[0];
 
-    const destStation =
-      allStations.find((s) => s.locationName.toLowerCase() === destinationLocation.toLowerCase()) ||
-      allStations.find((s) => s.stationId !== originStation.stationId) ||
-      originStation;
-
-    if (originStation && originStation.latestReading) {
+    if (originStation?.latestReading) {
       setAirQuality({
         location: `${originStation.locationName}, ${originStation.region || 'DKI Jakarta'}`,
         aqi: originStation.aqi,
@@ -309,16 +252,26 @@ export default function DashboardPage() {
         windSpeed: `${originStation.latestReading.windSpeed ?? 2.1}km/h`,
         humidity: `${originStation.latestReading.humidity ?? 78}%`
       });
-
       const rec = getDynamicHealthRecommendation(originStation.aqi, originStation.locationName);
       setHealthInstruction(rec.text);
       setActiveHealthIcon(rec.activeIcon);
     }
+  }, [allStations, selectedLocation, hasInitAdminTarget]);
 
-    if (originStation && destStation) {
-      setSafeRoute(computeSafeRoute(allStations, originStation, destStation));
-    }
-  }, [allStations, selectedLocation, destinationLocation, hasInitAdminTarget]);
+  useEffect(() => {
+    if (!isAuthChecked || allStations.length === 0) return;
+    let cancelled = false;
+    setIsCalculatingRoute(true);
+    calculateEffectiveRoute(routeSelection, allStations).then((res) => {
+      if (!cancelled) {
+        setEffectiveRoute(res);
+        setIsCalculatingRoute(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthChecked, routeSelection, allStations]);
 
   const handleSendMessage = async (customText?: string) => {
     const queryText = customText || inputMessage;
@@ -330,13 +283,41 @@ export default function DashboardPage() {
     setIsSendingChat(true);
 
     try {
+      const routeContext = effectiveRoute
+        ? {
+            origin: `${effectiveRoute.origin.name}, ${effectiveRoute.origin.city}`,
+            destination: `${effectiveRoute.destination.name}, ${effectiveRoute.destination.city}`,
+            recommended: {
+              summary: effectiveRoute.recommended.summary,
+              distanceKm: effectiveRoute.recommended.distanceKm,
+              durationMin: effectiveRoute.recommended.durationMin,
+              avgIspu: effectiveRoute.recommended.avgIspu,
+              steps: effectiveRoute.recommended.steps
+                .slice(0, 8)
+                .map((s) => `${s.instruction} (${s.distanceText})`)
+            },
+            alternative: effectiveRoute.alternative
+              ? {
+                  summary: effectiveRoute.alternative.summary,
+                  distanceKm: effectiveRoute.alternative.distanceKm,
+                  durationMin: effectiveRoute.alternative.durationMin,
+                  avgIspu: effectiveRoute.alternative.avgIspu,
+                  steps: effectiveRoute.alternative.steps
+                    .slice(0, 8)
+                    .map((s) => `${s.instruction} (${s.distanceText})`)
+                }
+              : null
+          }
+        : null;
+
       const response = await fetch(`${API_BASE_URL}/chatbot/query`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: queryText,
           location: selectedLocation,
-          destination: destinationLocation
+          destination: `${routeSelection.destKecamatan}, ${routeSelection.destCity}`,
+          routeContext
         })
       });
       const data = await response.json();
@@ -357,14 +338,14 @@ export default function DashboardPage() {
         ]);
 
         if (data.rightPanelData) {
-          const { airQualityCard, healthRecommendationCard, safeRouteCard } = data.rightPanelData;
+          const { airQualityCard, healthRecommendationCard } = data.rightPanelData;
           if (airQualityCard) {
             setAirQuality(airQualityCard);
-            const iconInfo = getDynamicHealthRecommendation(Number(airQualityCard.aqi) || 65, airQualityCard.location);
-            setActiveHealthIcon(iconInfo.activeIcon);
+            setActiveHealthIcon(
+              getDynamicHealthRecommendation(Number(airQualityCard.aqi) || 65, airQualityCard.location).activeIcon
+            );
           }
           if (healthRecommendationCard?.instruction) setHealthInstruction(healthRecommendationCard.instruction);
-          if (safeRouteCard) setSafeRoute(safeRouteCard);
         }
       } else {
         setMessages((prev) => [
@@ -389,9 +370,13 @@ export default function DashboardPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userQuery: msg.userQuery || '', botResponse: msg.text, rating: 'up' })
       }).catch(() => {});
-      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, feedbackSubmitted: true, showFeedbackForm: false } : m)));
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, feedbackSubmitted: true, showFeedbackForm: false } : m))
+      );
     } else {
-      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, showFeedbackForm: !m.showFeedbackForm } : m)));
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, showFeedbackForm: !m.showFeedbackForm } : m))
+      );
     }
   };
 
@@ -407,10 +392,11 @@ export default function DashboardPage() {
         comment: feedbackComment[msg.id] || ''
       })
     }).catch(() => {});
-    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, showFeedbackForm: false, feedbackSubmitted: true } : m)));
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msg.id ? { ...m, showFeedbackForm: false, feedbackSubmitted: true } : m))
+    );
   };
 
-  // Admin actions
   const handleSyncISPU = async () => {
     setIsSyncing(true);
     setStatusBanner('');
@@ -436,7 +422,11 @@ export default function DashboardPage() {
       const res = await fetch(`${API_BASE_URL}/dashboard/analyze`, {
         method: 'POST',
         headers: getAuthHeaders(),
-        body: JSON.stringify({ stationId: targetStationId, affectedArea: Number(affectedArea), pollutionSource })
+        body: JSON.stringify({
+          stationId: targetStationId,
+          affectedArea: Number(affectedArea),
+          pollutionSource
+        })
       });
       const data = await res.json();
       setStatusBanner(data.success ? data.message : `Gagal: ${data.message || data.error}`);
@@ -460,7 +450,9 @@ export default function DashboardPage() {
       if (data.success) {
         setStatusBanner(data.message || 'Task dispatch berhasil divalidasi.');
         setWarningLogs((prev) =>
-          prev.map((log) => (log.id === id ? { ...log, is_approved: true, approved_by: currentUser?.username || 'Admin' } : log))
+          prev.map((log) =>
+            log.id === id ? { ...log, is_approved: true, approved_by: currentUser?.username || 'Admin' } : log
+          )
         );
       } else {
         setStatusBanner(`Gagal validasi: ${data.message || data.error}`);
@@ -494,6 +486,9 @@ export default function DashboardPage() {
           aqi: 0
         }));
 
+  const originKecamatanList = JAKARTA_KECAMATAN_BY_CITY[routeSelection.originCity] || [];
+  const destKecamatanList = JAKARTA_KECAMATAN_BY_CITY[routeSelection.destCity] || [];
+
   return (
     <div className="min-h-screen bg-[#c8ebe5] p-4 lg:p-6 font-sans">
       {/* TOP NAV BAR */}
@@ -503,29 +498,24 @@ export default function DashboardPage() {
             href="/"
             className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-700 hover:text-[#0aa389] transition"
           >
-            <ArrowLeft size={16} />
-            Home
+            <ArrowLeft size={16} /> Home
           </Link>
           <span className="text-slate-300">|</span>
           <span className="text-sm font-extrabold text-[#1c3547]">Dashboard</span>
         </div>
-
         <div className="flex items-center gap-2.5">
           <Link
             href="/heatmap"
             className="inline-flex items-center gap-2 px-4 py-2 bg-[#1c3547] hover:bg-slate-800 text-white text-xs font-bold rounded-full transition shadow"
           >
-            <MapIcon size={15} />
-            Heatmap
+            <MapIcon size={15} /> Heatmap
           </Link>
-
           {currentUser && (
             <button
               onClick={handleLogout}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold rounded-full transition cursor-pointer"
             >
-              <LogOut size={14} />
-              Logout ({currentUser.username})
+              <LogOut size={14} /> Logout ({currentUser.username})
             </button>
           )}
         </div>
@@ -538,7 +528,7 @@ export default function DashboardPage() {
       )}
 
       <div className="max-w-[1400px] mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* KOLOM KIRI: AERO CHAT BOT (AGENT 5) */}
+        {/* KOLOM KIRI: AERO CHAT BOT */}
         <div className="bg-white rounded-[2rem] overflow-hidden shadow-xl flex flex-col h-[86vh]">
           <div className="bg-[#0aa389] text-white px-6 py-4 flex justify-between items-center shrink-0">
             <div>
@@ -547,7 +537,7 @@ export default function DashboardPage() {
             </div>
             <select
               value={selectedLocation}
-              onChange={(e) => handleOriginChange(e.target.value)}
+              onChange={(e) => setSelectedLocation(e.target.value)}
               className="bg-white/20 text-white text-xs font-semibold px-3 py-1.5 rounded-full outline-none cursor-pointer max-w-[200px]"
             >
               {JAKARTA_STATIONS_LIST.map((st) => (
@@ -582,12 +572,18 @@ export default function DashboardPage() {
               <button
                 onClick={() =>
                   handleSendMessage(
-                    `Tolong carikan rute paling rendah polusi dari ${selectedLocation} menuju ${destinationLocation}`
+                    `Tolong carikan rute paling rendah polusi dari ${routeSelection.originKecamatan}, ${routeSelection.originCity} menuju ${routeSelection.destKecamatan}, ${routeSelection.destCity}`
                   )
                 }
                 className="px-4 py-2 text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-full shadow-sm hover:bg-slate-50 transition cursor-pointer"
               >
-                Rute aman: {selectedLocation} → {destinationLocation}
+                Rute aman: {routeSelection.originKecamatan} → {routeSelection.destKecamatan}
+              </button>
+              <button
+                onClick={() => handleSendMessage('!help')}
+                className="px-4 py-2 text-xs font-bold text-[#1c3547] bg-teal-50 border border-teal-300 rounded-full shadow-sm hover:bg-teal-100 transition cursor-pointer"
+              >
+                !help - untuk chatbot manual
               </button>
             </div>
 
@@ -605,9 +601,11 @@ export default function DashboardPage() {
                     <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">{msg.text}</p>
                     {msg.disclaimer && <p className="text-[11px] text-slate-400 italic mt-2">{msg.disclaimer}</p>}
                     <p className="text-xs text-slate-400 mt-1">{msg.time}</p>
-
                     <div className="flex items-center gap-3 mt-3 pt-3 border-t border-slate-100">
-                      <button onClick={() => handleFeedbackRating(msg, 'up')} className="text-slate-400 hover:text-teal-600 cursor-pointer">
+                      <button
+                        onClick={() => handleFeedbackRating(msg, 'up')}
+                        className="text-slate-400 hover:text-teal-600 cursor-pointer"
+                      >
                         <ThumbsUp size={16} />
                       </button>
                       <button
@@ -619,31 +617,22 @@ export default function DashboardPage() {
                       {msg.feedbackSubmitted && <span className="text-xs text-teal-600 font-semibold">Terima kasih!</span>}
                       {msg.source && <span className="text-xs text-slate-400 ml-auto">Sumber: {msg.source}</span>}
                     </div>
-
                     {msg.showFeedbackForm && (
                       <div className="mt-3 bg-slate-50 p-3 rounded-xl border border-slate-100">
                         <p className="text-xs font-bold text-slate-700 mb-2">Apa yang perlu diperbaiki?</p>
                         <div className="flex gap-4 mb-2">
-                          <label className="flex items-center gap-1 text-xs text-slate-600">
-                            <input
-                              type="radio"
-                              name={`feedback-${msg.id}`}
-                              value="Data keliru"
-                              checked={(feedbackReason[msg.id] || 'Data keliru') === 'Data keliru'}
-                              onChange={(e) => setFeedbackReason({ ...feedbackReason, [msg.id]: e.target.value })}
-                            />
-                            Data keliru
-                          </label>
-                          <label className="flex items-center gap-1 text-xs text-slate-600">
-                            <input
-                              type="radio"
-                              name={`feedback-${msg.id}`}
-                              value="Tidak relevan"
-                              checked={feedbackReason[msg.id] === 'Tidak relevan'}
-                              onChange={(e) => setFeedbackReason({ ...feedbackReason, [msg.id]: e.target.value })}
-                            />
-                            Tidak relevan
-                          </label>
+                          {['Data keliru', 'Tidak relevan'].map((opt) => (
+                            <label key={opt} className="flex items-center gap-1 text-xs text-slate-600">
+                              <input
+                                type="radio"
+                                name={`feedback-${msg.id}`}
+                                value={opt}
+                                checked={(feedbackReason[msg.id] || 'Data keliru') === opt}
+                                onChange={(e) => setFeedbackReason({ ...feedbackReason, [msg.id]: e.target.value })}
+                              />{' '}
+                              {opt}
+                            </label>
+                          ))}
                         </div>
                         <input
                           type="text"
@@ -652,7 +641,10 @@ export default function DashboardPage() {
                           placeholder="Tambahkan komentar (opsional)..."
                           className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none mb-2 text-slate-700"
                         />
-                        <button onClick={() => submitDetailedFeedback(msg)} className="text-teal-600 font-bold text-xs hover:underline cursor-pointer">
+                        <button
+                          onClick={() => submitDetailedFeedback(msg)}
+                          className="text-teal-600 font-bold text-xs hover:underline cursor-pointer"
+                        >
                           Kirim feedback
                         </button>
                       </div>
@@ -669,14 +661,13 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* Input Chat Area */}
           <div className="p-4 bg-white border-t border-slate-100 flex items-center gap-3 shrink-0">
             <input
               type="text"
               value={inputMessage}
               onChange={(e) => setInputMessage(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-              placeholder="ask chatBot"
+              placeholder="tanya"
               className="flex-1 bg-slate-50 border border-slate-200 rounded-full px-5 py-3 text-sm outline-none focus:border-teal-500 text-slate-800"
             />
             <button
@@ -689,7 +680,7 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* KOLOM KANAN: METRICS + HEALTH + RUTE AMAN + 5 TITIK TERPARAH */}
+        {/* KOLOM KANAN */}
         <div className="overflow-y-auto h-[86vh] pr-2 custom-scrollbar pb-6">
           <div className="flex flex-col gap-4">
             {/* Card 1: Hero Location */}
@@ -711,7 +702,9 @@ export default function DashboardPage() {
                   <div>
                     <div className="font-bold text-slate-800">{airQuality.category}</div>
                     <div className="text-xs text-slate-500">
-                      PM2.5 <span className="font-bold text-slate-700">{airQuality.pm25}</span> di<br />{airQuality.location}
+                      PM2.5 <span className="font-bold text-slate-700">{airQuality.pm25}</span> di
+                      <br />
+                      {airQuality.location}
                     </div>
                   </div>
                 </div>
@@ -734,7 +727,7 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* Card 2: Health Recommendation (Dinamis sesuai ISPU lokasi terpilih) */}
+            {/* Card 2: Health Recommendation */}
             <div className="bg-[#0aa389] rounded-3xl p-5 shadow-lg text-white shrink-0">
               <div className="flex justify-between items-center mb-4">
                 <h3 className="font-bold">Health Recommendation</h3>
@@ -743,97 +736,130 @@ export default function DashboardPage() {
                 </span>
               </div>
               <div className="grid grid-cols-4 gap-3 mb-4">
-                {healthIcons.map((item) => {
-                  const isActive = activeHealthIcon === item.key;
-                  return (
-                    <div
-                      key={item.key}
-                      className={`p-3 rounded-2xl flex flex-col justify-center items-center gap-1.5 transition-all ${
-                        isActive
-                          ? 'bg-white text-[#0aa389] shadow-md scale-[1.03]'
-                          : 'bg-white/20 text-white/85'
-                      }`}
-                    >
-                      {item.icon}
-                      <span className="text-[10px] font-bold text-center leading-tight">{item.label}</span>
-                    </div>
-                  );
-                })}
+                {healthIcons.map((item) => (
+                  <div
+                    key={item.key}
+                    className={`p-3 rounded-2xl flex flex-col justify-center items-center gap-1.5 transition-all ${
+                      activeHealthIcon === item.key
+                        ? 'bg-white text-[#0aa389] shadow-md scale-[1.03]'
+                        : 'bg-white/20 text-white/85'
+                    }`}
+                  >
+                    {item.icon}
+                    <span className="text-[10px] font-bold text-center leading-tight">{item.label}</span>
+                  </div>
+                ))}
               </div>
               <p className="text-center font-medium bg-white/20 py-2.5 px-3 rounded-xl text-sm">{healthInstruction}</p>
             </div>
 
-            {/* Card 3: Rute Aman (Dengan Pilihan Asal & Tujuan) */}
+            {/* Card 3: Rute Aman (Kota & Kecamatan, tanpa badge PM2.5, hasil garis biru) */}
             <div className="bg-white rounded-3xl p-5 shadow-lg border border-teal-50 shrink-0">
-              <div className="flex justify-between items-center mb-3">
-                <h3 className="font-bold text-slate-800">Rute Aman</h3>
-                <span className="bg-[#0aa389] text-white text-[10px] font-bold px-2.5 py-1 rounded-full">
-                  {safeRoute.badge}
-                </span>
-              </div>
+              <h3 className="font-bold text-slate-800 mb-3">Rute Aman</h3>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4 bg-slate-50 p-3 rounded-2xl border border-slate-100">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500 mb-1">Asal (Lokasi Sekarang)</label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
+                <div className="space-y-2">
+                  <label className="block text-[11px] font-bold text-slate-500">Asal (Lokasi Sekarang)</label>
                   <select
-                    value={selectedLocation}
-                    onChange={(e) => handleOriginChange(e.target.value)}
-                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
+                    value={routeSelection.originCity}
+                    onChange={(e) => handleOriginCityChange(e.target.value as JakartaCity)}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
                   >
-                    {JAKARTA_STATIONS_LIST.map((st) => (
-                      <option key={st.id} value={st.name}>
-                        {st.id} - {st.name}
+                    {JAKARTA_CITIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={routeSelection.originKecamatan}
+                    onChange={(e) => updateRouteSelection({ ...routeSelection, originKecamatan: e.target.value })}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
+                  >
+                    {originKecamatanList.map((k) => (
+                      <option key={k.name} value={k.name}>
+                        Kec. {k.name}
                       </option>
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500 mb-1">Tujuan (Kantor / Destinasi)</label>
+
+                <div className="space-y-2">
+                  <label className="block text-[11px] font-bold text-slate-500">Tujuan (Kantor / Destinasi)</label>
                   <select
-                    value={destinationLocation}
-                    onChange={(e) => handleDestinationChange(e.target.value)}
-                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
+                    value={routeSelection.destCity}
+                    onChange={(e) => handleDestCityChange(e.target.value as JakartaCity)}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
                   >
-                    {JAKARTA_STATIONS_LIST.map((st) => (
-                      <option key={st.id} value={st.name}>
-                        {st.id} - {st.name}
+                    {JAKARTA_CITIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={routeSelection.destKecamatan}
+                    onChange={(e) => updateRouteSelection({ ...routeSelection, destKecamatan: e.target.value })}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
+                  >
+                    {destKecamatanList.map((k) => (
+                      <option key={k.name} value={k.name}>
+                        Kec. {k.name}
                       </option>
                     ))}
                   </select>
                 </div>
               </div>
 
-              <div className="space-y-3 mb-4">
-                {safeRoute.routes.map((route, idx) => (
-                  <div
-                    key={idx}
-                    className={`flex items-start gap-3 p-3 rounded-xl border ${
-                      route.isRecommended ? 'bg-teal-50 border-teal-100' : 'border-slate-100'
-                    }`}
-                  >
-                    <div className={`${route.isRecommended ? 'bg-[#0aa389]' : 'bg-blue-400'} text-white p-1.5 rounded-full mt-0.5`}>
-                      {route.isRecommended ? <Navigation size={14} /> : <MapPin size={14} />}
+              {isCalculatingRoute ? (
+                <div className="py-5 text-center text-xs text-slate-500 animate-pulse mb-4 bg-slate-50 rounded-xl border border-slate-100">
+                  Menghitung rute paling efektif berdasarkan jarak &amp; status polusi udara...
+                </div>
+              ) : (
+                effectiveRoute && (
+                  <div className="space-y-3 mb-4">
+                    <div className="flex items-start gap-3 p-3 rounded-xl border bg-blue-50/70 border-blue-100">
+                      <div className="bg-blue-600 text-white p-1.5 rounded-full mt-0.5 shrink-0">
+                        <Navigation size={14} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-slate-800">
+                          1. {effectiveRoute.origin.name} → {effectiveRoute.destination.name} ({effectiveRoute.recommended.summary})
+                        </p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Jarak {effectiveRoute.recommended.distanceKm} km &bull; Estimasi {effectiveRoute.recommended.durationMin} menit &bull; Rata-rata ISPU {effectiveRoute.recommended.avgIspu}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="font-bold text-sm text-slate-800">{route.name}</p>
-                      <p className="text-xs text-slate-500">
-                        Estimasi {route.duration} &bull; Rata-rata PM2.5 {route.avgPm25}
-                      </p>
-                    </div>
+
+                    {effectiveRoute.alternative && (
+                      <div className="flex items-start gap-3 p-3 rounded-xl border border-slate-100">
+                        <div className="bg-slate-400 text-white p-1.5 rounded-full mt-0.5 shrink-0">
+                          <MapPin size={14} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-bold text-sm text-slate-800">
+                            Alternatif: {effectiveRoute.origin.name} → {effectiveRoute.destination.name} ({effectiveRoute.alternative.summary})
+                          </p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            Jarak {effectiveRoute.alternative.distanceKm} km &bull; Estimasi {effectiveRoute.alternative.durationMin} menit &bull; Rata-rata ISPU {effectiveRoute.alternative.avgIspu}
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                ))}
-              </div>
+                )
+              )}
 
               <Link
                 href="/heatmap"
                 className="w-full bg-[#0aa389] hover:bg-teal-600 text-white font-bold text-sm py-3 rounded-xl flex items-center justify-center gap-2 transition shadow-md"
               >
-                <MapIcon size={17} />
-                Heatmap
+                <MapIcon size={17} /> Heatmap
               </Link>
             </div>
 
-            {/* Card 4: 5 Titik Terparah (Admin: Kontrol & Validasi | User Umum: Pantauan Status Read-Only) */}
+            {/* Card 4: 5 Titik Terparah (Admin: Kontrol & Validasi | User: Read-Only) */}
             {isAdmin ? (
               <div className="bg-white rounded-3xl p-5 shadow-lg border border-teal-50 shrink-0">
                 <div className="flex justify-between items-center mb-3 flex-wrap gap-2">
@@ -846,8 +872,7 @@ export default function DashboardPage() {
                     disabled={isSyncing}
                     className="flex items-center gap-1.5 text-xs bg-slate-100 hover:bg-teal-50 text-teal-700 font-bold px-3.5 py-1.5 rounded-full transition cursor-pointer"
                   >
-                    <RefreshCw size={13} className={isSyncing ? 'animate-spin' : ''} />
-                    {isSyncing ? 'Syncing...' : 'Sync'}
+                    <RefreshCw size={13} className={isSyncing ? 'animate-spin' : ''} /> {isSyncing ? 'Syncing...' : 'Sync'}
                   </button>
                 </div>
 
@@ -903,6 +928,9 @@ export default function DashboardPage() {
 
                 <div className="flex items-center justify-between mb-2 text-[11px] font-bold text-slate-500">
                   <span>5 Titik Terparah (Siklus 10 Menit)</span>
+                  <span className="text-red-600">
+                    {warningLogs.slice(0, 5).filter((l) => !l.is_approved).length} Menunggu Validasi
+                  </span>
                 </div>
 
                 <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
@@ -916,8 +944,12 @@ export default function DashboardPage() {
                           {log.urgency_level} (Priority: {log.priority_index})
                         </span>
                       </div>
-                      <p className="text-slate-600"><strong>Instansi:</strong> {log.target_institution}</p>
-                      <p className="text-slate-600"><strong>Tindakan:</strong> {log.recommended_action}</p>
+                      <p className="text-slate-600">
+                        <strong>Instansi:</strong> {log.target_institution}
+                      </p>
+                      <p className="text-slate-600">
+                        <strong>Tindakan:</strong> {log.recommended_action}
+                      </p>
                       <div className="flex justify-between items-center pt-1.5 border-t border-slate-200/70">
                         {log.is_approved ? (
                           <span className="inline-flex items-center gap-1 text-teal-600 font-bold">
@@ -943,11 +975,8 @@ export default function DashboardPage() {
                     <Sparkles size={18} className="text-[#0aa389]" />
                     <h3 className="font-bold text-slate-800">5 Titik Terparah Saat Ini</h3>
                   </div>
-                  <span className="text-[11px] font-semibold text-slate-400">
-                    Update tiap 10 menit
-                  </span>
+                  <span className="text-[11px] font-semibold text-slate-400">Update tiap 10 menit</span>
                 </div>
-
                 <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
                   {warningLogs.slice(0, 5).map((log, idx) => (
                     <div key={log.id} className="p-3 border border-slate-200 rounded-2xl bg-slate-50/70 text-xs space-y-1.5">
@@ -959,8 +988,12 @@ export default function DashboardPage() {
                           {log.urgency_level} (Priority: {log.priority_index})
                         </span>
                       </div>
-                      <p className="text-slate-600"><strong>Instansi Terkait:</strong> {log.target_institution}</p>
-                      <p className="text-slate-600"><strong>Rekomendasi Penanganan:</strong> {log.recommended_action}</p>
+                      <p className="text-slate-600">
+                        <strong>Instansi Terkait:</strong> {log.target_institution}
+                      </p>
+                      <p className="text-slate-600">
+                        <strong>Rekomendasi Penanganan:</strong> {log.recommended_action}
+                      </p>
                       <div className="pt-1.5 border-t border-slate-200/70">
                         {log.is_approved ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-teal-50 text-teal-700 font-bold rounded-lg">
@@ -981,11 +1014,11 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <style dangerouslySetInnerHTML={{ __html: `
-        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
-        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
-        .custom-scrollbar::-webkit-scrollbar-thumb { background-color: rgba(10, 163, 137, 0.2); border-radius: 20px; }
-      ` }} />
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `.custom-scrollbar::-webkit-scrollbar{width:6px}.custom-scrollbar::-webkit-scrollbar-track{background:transparent}.custom-scrollbar::-webkit-scrollbar-thumb{background-color:rgba(10,163,137,.2);border-radius:20px}`
+        }}
+      />
     </div>
   );
 }
