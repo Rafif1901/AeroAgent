@@ -266,7 +266,7 @@ export default function HeatmapPage() {
 
       {/* LEGENDA SKALA WARNA ISPU & JALUR RUTE */}
       <div className="absolute bottom-5 left-5 z-[1000] bg-white/95 backdrop-blur-md px-4 py-3 rounded-2xl shadow-xl border border-white/60 text-xs">
-        <p className="font-extrabold text-slate-800 mb-2">Skala Keparahan ISPU &amp; Jalur Rute</p>
+        <p className="font-extrabold text-slate-800 mb-2">Tingkat keparahan ISPU</p>
         <div className="flex flex-wrap gap-3">
           <div className="flex items-center gap-1.5"><span className="w-3.5 h-3.5 rounded-full bg-[#22c55e] border border-white shadow"></span><span className="text-slate-700 font-semibold">Baik (≤50)</span></div>
           <div className="flex items-center gap-1.5"><span className="w-3.5 h-3.5 rounded-full bg-[#eab308] border border-white shadow"></span><span className="text-slate-700 font-semibold">Sedang (51-100)</span></div>
