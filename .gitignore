@@ -1,3 +1,5 @@
 .env
 node_modules/
 .next/
+aeroagent-frontend/node_modules/
+aeroagent-frontend/.next/
