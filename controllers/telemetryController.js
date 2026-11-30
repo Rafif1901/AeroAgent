@@ -6,7 +6,16 @@ const csv = require('csv-parser');
 const path = require('path');
 
 let lastRandomizedAt = null;
+let activeRefreshPromise = null;
 const RANDOMIZE_INTERVAL_MS = 10 * 60 * 1000; // 10 menit
+
+const resolveCsvPath = () => {
+    const candidates = [
+        path.join(process.cwd(), 'data_ispu_jakarta.csv'),
+        path.join(__dirname, '../data_ispu_jakarta.csv')
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || candidates[0];
+};
 
 const classifyISPU = (val) => {
     if (val <= 50) return 'BAIK';
@@ -16,7 +25,6 @@ const classifyISPU = (val) => {
     return 'BERBAHAYA';
 };
 
-// Helper: Bangun profil risiko & rekomendasi dinamis untuk Top 5 titik terparah
 const buildUrgentWarningPayload = (st) => {
     const ispu = Number(st.ispuMax) || Number(st.pm25) || 50;
     const affectedArea = Number(Math.min(25, Math.max(3.5, 3 + ispu / 16)).toFixed(1));
@@ -59,7 +67,6 @@ const buildUrgentWarningPayload = (st) => {
     };
 };
 
-// Reset total warning_logs setiap siklus 10 menit agar HANYA menyimpan 5 titik terparah saat ini
 const refreshTop5UrgentWarnings = async (stationSnapshots) => {
     await pool.query(`TRUNCATE TABLE warning_logs RESTART IDENTITY`);
 
@@ -89,11 +96,10 @@ const refreshTop5UrgentWarnings = async (stationSnapshots) => {
     }
 };
 
-// Fungsi inti: baca CSV, ambil baris RANDOM untuk setiap titik DKI1 - DKI15, simpan ke MongoDB & generate Top 5 Urgent
 const randomizeISPUFromCSV = async () => {
-    const csvFilePath = path.join(__dirname, '../data_ispu_jakarta.csv');
+    const csvFilePath = resolveCsvPath();
     if (!fs.existsSync(csvFilePath)) {
-        throw new Error('File data_ispu_jakarta.csv tidak ditemukan di folder utama backend.');
+        throw new Error(`File data_ispu_jakarta.csv tidak ditemukan di ${csvFilePath}`);
     }
 
     const rowsByStation = new Map();
@@ -178,7 +184,8 @@ const randomizeISPUFromCSV = async () => {
                     latitude: meta.latitude,
                     longitude: meta.longitude
                 },
-                $inc: { count: 1 },$push: { readings: { $each: [readingData],$slice: -24 } }
+                $inc: { count: 1 },
+                $push: { readings: { $each: [readingData], $slice: -24 } }
             },
             { upsert: true, new: true }
         );
@@ -206,8 +213,42 @@ const randomizeISPUFromCSV = async () => {
     return { syncedStations, lastRandomizedAt };
 };
 
-// @desc    Ingest data sensor manual (Khusus Admin)
-// @route   POST /api/telemetry
+// Pengganti setInterval untuk Vercel Serverless:
+// Cek usia data terbaru di MongoDB; jika kosong atau sudah >= 10 menit, otomatis randomize.
+const ensureFreshISPUData = async () => {
+    if (activeRefreshPromise) return activeRefreshPromise;
+
+    const nowMs = Date.now();
+    if (lastRandomizedAt && nowMs - new Date(lastRandomizedAt).getTime() < RANDOMIZE_INTERVAL_MS) {
+        return;
+    }
+
+    activeRefreshPromise = (async () => {
+        try {
+            const latestDoc = await Telemetry.findOne({ stationId: 'DKI1' }).sort({ bucketDate: -1 }).lean();
+            const latestReading = latestDoc?.readings?.[latestDoc.readings.length - 1];
+            const warningsCount = await pool.query('SELECT COUNT(*)::int AS total FROM warning_logs');
+            const hasWarnings = (warningsCount.rows[0]?.total || 0) > 0;
+
+            if (latestReading?.timestamp && hasWarnings) {
+                const dbTimestampMs = new Date(latestReading.timestamp).getTime();
+                lastRandomizedAt = new Date(dbTimestampMs).toISOString();
+
+                if (Date.now() - dbTimestampMs < RANDOMIZE_INTERVAL_MS) {
+                    return;
+                }
+            }
+
+            console.log('[Serverless Auto-Sync] Data ISPU > 10 menit / kosong, memperbarui 15 titik SPKU...');
+            await randomizeISPUFromCSV();
+        } finally {
+            activeRefreshPromise = null;
+        }
+    })();
+
+    return activeRefreshPromise;
+};
+
 const addTelemetryData = async (req, res) => {
     try {
         const { stationId, locationName, pm25, pm10, co, so2, no2, o3, categori, temperature, humidity, windSpeed, externalEvent } = req.body;
@@ -242,7 +283,8 @@ const addTelemetryData = async (req, res) => {
                     latitude: meta.latitude,
                     longitude: meta.longitude
                 },
-                $inc: { count: 1 },$push: { readings: { $each: [readingData],$slice: -24 } }
+                $inc: { count: 1 },
+                $push: { readings: { $each: [readingData], $slice: -24 } }
             },
             { upsert: true, new: true }
         );
@@ -253,8 +295,6 @@ const addTelemetryData = async (req, res) => {
     }
 };
 
-// @desc    Trigger manual Sync 15 Titik Jakarta (Khusus Admin)
-// @route   POST /api/telemetry/sync-ispu
 const syncISPUData = async (req, res) => {
     try {
         const { syncedStations, lastRandomizedAt: ts } = await randomizeISPUFromCSV();
@@ -286,6 +326,7 @@ module.exports = {
     syncISPUData,
     getTelemetryByStation,
     randomizeISPUFromCSV,
+    ensureFreshISPUData,
     getLastRandomizedAt,
     RANDOMIZE_INTERVAL_MS
 };
