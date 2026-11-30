@@ -127,7 +127,7 @@ export default function HeatmapPage() {
           </div>
           {lastUpdated && (
             <div className="hidden md:flex items-center gap-1 text-xs text-slate-500 border-l border-slate-200 pl-3">
-              <Clock size={14} /> <span>Update: {lastUpdated} (Tiap 10 mnt)</span>
+              <Clock size={14} /> <span>Update: {lastUpdated}</span>
             </div>
           )}
           <button onClick={fetchStations} title="Muat Ulang Data Peta" className="p-1.5 rounded-lg bg-slate-100 hover:bg-teal-50 text-teal-700 transition cursor-pointer">
