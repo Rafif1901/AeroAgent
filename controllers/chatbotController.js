@@ -49,6 +49,8 @@ const tokenize = (text) =>
         .split(/\s+/)
         .filter(Boolean);
 
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Levenshtein Distance untuk toleransi salah ketik (typo)
 const levenshtein = (a, b) => {
     if (a === b) return 0;
@@ -123,32 +125,86 @@ const REGION_ALIASES = {
     'Jakarta Timur': ['jakarta timur', 'jaktim', 'timur']
 };
 
+const getStationAliases = (st) => {
+    const splitNames = st.locationName
+        .toLowerCase()
+        .split('/')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    return Array.from(
+        new Set([
+            st.locationName.toLowerCase(),
+            ...splitNames,
+            ...(STATION_ALIASES[st.stationId] || [])
+        ])
+    ).sort((a, b) => b.length - a.length);
+};
+
 const findMentionedStations = (message, stationList) => {
     const norm = normalizeText(message);
-    const tokens = tokenize(message);
-    const found = [];
+    let remainingText = norm;
+    const matches = [];
 
+    // Tahap 1: Exact match dengan word boundary (cegah "kebayoran" -> "kemayoran" & "dki13" -> "dki1")
     for (const st of stationList) {
-        const aliases = [
-            st.stationId.toLowerCase(),
-            st.locationName.toLowerCase(),
-            ...(STATION_ALIASES[st.stationId] || [])
-        ];
+        const idRegex = new RegExp(`\\b${escapeRegex(st.stationId.toLowerCase())}\\b`, 'i');
+        const idMatch = idRegex.exec(remainingText);
 
-        const matched = aliases.some((alias) => {
-            if (alias.length <= 2) {
-                return tokens.includes(alias);
+        let matchIndex = -1;
+        let matchedSpan = '';
+
+        if (idMatch) {
+            matchIndex = idMatch.index;
+            matchedSpan = idMatch[0];
+        } else {
+            for (const alias of getStationAliases(st)) {
+                const aliasRegex = new RegExp(`\\b${escapeRegex(alias)}\\b`, 'i');
+                const m = aliasRegex.exec(remainingText);
+                if (m) {
+                    matchIndex = m.index;
+                    matchedSpan = m[0];
+                    break;
+                }
             }
-            if (norm.includes(alias)) return true;
-            const parts = alias.split(/[\s/]+/).filter((p) => p.length >= 3);
-            return parts.length > 0 && parts.every((p) => tokens.some((t) => isFuzzyWordMatch(t, p)));
-        });
+        }
 
-        if (matched && !found.some((f) => f.stationId === st.stationId)) {
-            found.push(st);
+        if (matchIndex !== -1) {
+            matches.push({ station: st, index: matchIndex });
+            // Masking teks yang sudah cocok agar tidak ikut terdeteksi fuzzy ke stasiun lain
+            remainingText =
+                remainingText.slice(0, matchIndex) +
+                ' '.repeat(matchedSpan.length) +
+                remainingText.slice(matchIndex + matchedSpan.length);
         }
     }
-    return found;
+
+    // Tahap 2: Fuzzy match HANYA untuk sisa teks yang belum cocok exact match (toleransi typo nama lokasi)
+    const remainingTokens = tokenize(remainingText);
+    if (remainingTokens.length > 0) {
+        for (const st of stationList) {
+            if (matches.some((m) => m.station.stationId === st.stationId)) continue;
+
+            const matchedAlias = getStationAliases(st).find((alias) => {
+                if (alias.length <= 3) return false;
+                const parts = alias.split(/[\s/]+/).filter((p) => p.length >= 3);
+                return (
+                    parts.length > 0 &&
+                    parts.every((p) => remainingTokens.some((t) => isFuzzyWordMatch(t, p)))
+                );
+            });
+
+            if (matchedAlias) {
+                const firstPart = matchedAlias.split(/[\s/]+/)[0];
+                const approxToken = remainingTokens.find((t) => isFuzzyWordMatch(t, firstPart));
+                const idx = approxToken ? norm.indexOf(approxToken) : norm.length;
+                matches.push({ station: st, index: idx });
+            }
+        }
+    }
+
+    // Urutkan sesuai posisi kemunculan di pesan (Asal dulu, baru Tujuan)
+    return matches.sort((a, b) => a.index - b.index).map((m) => m.station);
 };
 
 const findMentionedRegion = (message) => {
@@ -160,6 +216,22 @@ const findMentionedRegion = (message) => {
         }
     }
     return null;
+};
+
+const isRouteMatchingStations = (routeContext, mentionedStations) => {
+    if (!routeContext?.recommended) return false;
+    if (mentionedStations.length < 2) return true;
+
+    const originNorm = normalizeText(routeContext.origin);
+    const destNorm = normalizeText(routeContext.destination);
+    const [originSt, destSt] = mentionedStations;
+
+    const matchStationText = (text, st) =>
+        [st.stationId.toLowerCase(), ...getStationAliases(st)].some(
+            (alias) => alias.length >= 3 && text.includes(alias)
+        );
+
+    return matchStationText(originNorm, originSt) && matchStationText(destNorm, destSt);
 };
 
 // ============================================================
@@ -280,20 +352,72 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
     // 1. Sapaan singkat
     const greetingWords = ['halo', 'hallo', 'hai', 'hey', 'hello', 'pagi', 'siang', 'sore', 'malam', 'permisi', 'assalamualaikum', 'tes', 'test'];
     if (tokens.length <= 3 && hasFuzzyKeyword(norm, tokens, greetingWords)) {
-        return `Halo! Saya Aero Chat Bot, asisten pemantau kualitas udara DKI Jakarta. Saya dapat membantu mengecek ISPU 15 titik SPKU Jakarta, mencari area terparah/terbersih, membandingkan lokasi, memberi saran olahraga & masker, serta merekomendasikan rute paling efektif. Ketik "!help" untuk melihat panduan lengkap.`;
+        return {
+            answer: 'Halo! Saya Aero Chat Bot, asisten pemantau kualitas udara DKI Jakarta. Saya dapat membantu mengecek ISPU 15 titik SPKU Jakarta, mencari area terparah/terbersih, membandingkan lokasi, memberi saran olahraga & masker, serta merekomendasikan rute paling efektif. Ketik "!help" untuk melihat panduan lengkap.',
+            focusStation: activeStation,
+            usedRouteContext: false
+        };
     }
 
     // 2. Terima kasih
     if (hasFuzzyKeyword(norm, tokens, ['terima kasih', 'makasih', 'thanks', 'thank you', 'mantap', 'oke siap'])) {
-        return `Sama-sama! Jaga kesehatan selalu, dan silakan tanyakan kapan saja jika ingin mengecek kualitas udara atau rute aman di Jakarta.`;
+        return {
+            answer: 'Sama-sama! Jaga kesehatan selalu, dan silakan tanyakan kapan saja jika ingin mengecek kualitas udara atau rute aman di Jakarta.',
+            focusStation: activeStation,
+            usedRouteContext: false
+        };
     }
 
     // 3. Pertanyaan kemampuan bot / bantuan / !help
     if (hasFuzzyKeyword(norm, tokens, ['bisa apa', 'fitur apa', 'bantuan', 'help', 'panduan', 'cara pakai', 'manual'])) {
-        return CHATBOT_MANUAL_GUIDE;
+        return {
+            answer: CHATBOT_MANUAL_GUIDE,
+            focusStation: activeStation,
+            usedRouteContext: false
+        };
     }
 
-    // 4. Perbandingan 2+ titik SPKU
+    // 4. Pertanyaan Rute / Direksi / Jalur / Alternatif (WAJIB di atas Perbandingan!)
+    const isRouteIntent =
+        hasFuzzyKeyword(norm, tokens, [
+            'rute', 'jalur', 'direksi', 'navigasi', 'alternatif', 'lewat mana', 'menuju', 'perjalanan', 'berangkat', 'arah ke'
+        ]) ||
+        /\b(?:dari|dair|dr)\b.+\b(?:ke|menuju)\b/i.test(norm);
+
+    if (isRouteIntent) {
+        if (routeContext?.recommended && isRouteMatchingStations(routeContext, mentionedStations)) {
+            return {
+                answer: formatRouteFallbackText(routeContext),
+                focusStation: activeStation,
+                usedRouteContext: true
+            };
+        }
+
+        if (mentionedStations.length >= 2) {
+            const [originSt, destSt] = mentionedStations;
+            const higher = originSt.aqi >= destSt.aqi ? originSt : destSt;
+            return {
+                answer: [
+                    `Pantauan kualitas udara untuk rencana perjalanan dari ${originSt.locationName} ke ${destSt.locationName}:`,
+                    `• Titik Asal — ${originSt.locationName} (${originSt.stationId}): ISPU ${originSt.aqi} (${originSt.categori}), PM2.5 ${originSt.pm25} µg/m³`,
+                    `• Titik Tujuan — ${destSt.locationName} (${destSt.stationId}): ISPU ${destSt.aqi} (${destSt.categori}), PM2.5 ${destSt.pm25} µg/m³`,
+                    '',
+                    `Saran perjalanan: ${getHealthInstructionByAqi(higher.aqi, higher.locationName)}`,
+                    `Untuk menghitung jalur jalan teraman (garis biru utama & alternatif OSRM di Heatmap), pilih Asal (${originSt.locationName}) dan Tujuan (${destSt.locationName}) pada kartu "Rute Aman" di sebelah kanan lalu tanyakan kembali.`
+                ].join('\n'),
+                focusStation: originSt,
+                usedRouteContext: false
+            };
+        }
+
+        return {
+            answer: 'Untuk mendapatkan rute paling efektif (garis biru utama & alternatif biru muda), pilih Kota & Kecamatan Asal serta Tujuan pada kartu "Rute Aman" di sebelah kanan, lalu tanyakan kembali di sini.',
+            focusStation: activeStation,
+            usedRouteContext: false
+        };
+    }
+
+    // 5. Perbandingan 2+ titik SPKU (hanya jika BUKAN pertanyaan rute)
     const isCompare =
         mentionedStations.length >= 2 ||
         hasFuzzyKeyword(norm, tokens, ['banding', 'bandingkan', 'perbandingan', 'beda', 'vs', 'lebih bersih mana', 'lebih parah mana']);
@@ -301,31 +425,15 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
         const [a, b] = mentionedStations;
         const cleaner = a.aqi <= b.aqi ? a : b;
         const diff = Math.abs(a.aqi - b.aqi);
-        return [
-            'Perbandingan kualitas udara terkini:',
-            `• ${a.locationName} (${a.stationId}): ISPU ${a.aqi} (${a.categori}), PM2.5 ${a.pm25} µg/m³`,
-            `• ${b.locationName} (${b.stationId}): ISPU ${b.aqi} (${b.categori}), PM2.5 ${b.pm25} µg/m³`,
-            `Kesimpulan: Udara di ${cleaner.locationName} lebih bersih dengan selisih ${diff} poin ISPU.`
-        ].join('\n');
-    }
-
-    // 5. Pertanyaan Rute / Direksi / Jalur / Alternatif
-    const isRouteIntent =
-        hasFuzzyKeyword(norm, tokens, [
-            'rute', 'jalur', 'direksi', 'navigasi', 'alternatif', 'lewat mana', 'menuju', 'perjalanan', 'berangkat', 'arah ke'
-        ]) ||
-        (tokens.includes('dari') && tokens.includes('ke'));
-
-    if (isRouteIntent) {
-        if (routeContext && routeContext.recommended) {
-            return {
-                answer: formatRouteFallbackText(routeContext),
-                focusStation: activeStation
-            };
-        }
         return {
-            answer: 'Untuk mendapatkan rute paling efektif (garis biru utama & alternatif biru muda), pilih Kota & Kecamatan Asal serta Tujuan pada kartu "Rute Aman" di sebelah kanan, lalu tanyakan kembali di sini.',
-            focusStation: activeStation
+            answer: [
+                'Perbandingan kualitas udara terkini:',
+                `• ${a.locationName} (${a.stationId}): ISPU ${a.aqi} (${a.categori}), PM2.5 ${a.pm25} µg/m³`,
+                `• ${b.locationName} (${b.stationId}): ISPU ${b.aqi} (${b.categori}), PM2.5 ${b.pm25} µg/m³`,
+                `Kesimpulan: Udara di ${cleaner.locationName} lebih bersih dengan selisih ${diff} poin ISPU.`
+            ].join('\n'),
+            focusStation: cleaner,
+            usedRouteContext: false
         };
     }
 
@@ -347,7 +455,8 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
                 .join('\n');
             return {
                 answer: `Berikut 5 titik SPKU dengan tingkat polusi tertinggi di DKI Jakarta saat ini:\n${listText}`,
-                focusStation: worst
+                focusStation: worst,
+                usedRouteContext: false
             };
         }
         const runnerUps = top5
@@ -356,7 +465,8 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
             .join(' dan ');
         return {
             answer: `Titik dengan polusi tertinggi di DKI Jakarta saat ini adalah ${worst.locationName}, ${worst.region} (${worst.stationId}) dengan ISPU ${worst.aqi} (${worst.categori}, PM2.5: ${worst.pm25} µg/m³), diikuti oleh ${runnerUps}. ${getHealthInstructionByAqi(worst.aqi, worst.locationName)}`,
-            focusStation: worst
+            focusStation: worst,
+            usedRouteContext: false
         };
     }
 
@@ -375,7 +485,8 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
             .join(' dan ');
         return {
             answer: `Kawasan dengan kualitas udara paling bersih di DKI Jakarta saat ini adalah ${best.locationName}, ${best.region} (${best.stationId}) dengan ISPU ${best.aqi} (${best.categori}, PM2.5: ${best.pm25} µg/m³), diikuti oleh ${others}.`,
-            focusStation: best
+            focusStation: best,
+            usedRouteContext: false
         };
     }
 
@@ -384,12 +495,14 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
         if (activeStation.aqi <= 100) {
             return {
                 answer: `Di ${activeStation.locationName} (${activeStation.stationId}), ISPU saat ini ${activeStation.aqi} (${activeStation.categori}). Relatif aman untuk berolahraga di luar ruangan—tetap jaga hidrasi dan hindari tepi jalan arteri yang padat.`,
-                focusStation: activeStation
+                focusStation: activeStation,
+                usedRouteContext: false
             };
         }
         return {
             answer: `Di ${activeStation.locationName} (${activeStation.stationId}), ISPU sedang tinggi di angka ${activeStation.aqi} (${activeStation.categori}). Sebaiknya tunda olahraga luar ruangan intensitas tinggi, pindah ke dalam ruangan, atau pilih kawasan lebih bersih seperti ${best.locationName} (ISPU ${best.aqi}).`,
-            focusStation: activeStation
+            focusStation: activeStation,
+            usedRouteContext: false
         };
     }
 
@@ -397,7 +510,8 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
     if (hasFuzzyKeyword(norm, tokens, ['masker', 'kn95', 'n95', 'kesehatan', 'saran', 'rekomendasi', 'aman keluar', 'keluar rumah', 'asma', 'sesak', 'anak', 'lansia', 'purifier'])) {
         return {
             answer: `Status udara ${activeStation.locationName} (${activeStation.stationId}) saat ini ISPU ${activeStation.aqi} (${activeStation.categori}, PM2.5: ${activeStation.pm25} µg/m³). ${getHealthInstructionByAqi(activeStation.aqi, activeStation.locationName)}`,
-            focusStation: activeStation
+            focusStation: activeStation,
+            usedRouteContext: false
         };
     }
 
@@ -414,7 +528,8 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
                 `• Polutan: PM2.5 = ${activeStation.pm25} µg/m³ | PM10 = ${activeStation.pm10} | SO2 = ${activeStation.so2} | CO = ${activeStation.co} | O3 = ${activeStation.o3} | NO2 = ${activeStation.no2}`,
                 `• Cuaca: Suhu ${activeStation.temperature}°C | Angin ${activeStation.windSpeed} km/h | Kelembapan ${activeStation.humidity}%`
             ].join('\n'),
-            focusStation: activeStation
+            focusStation: activeStation,
+            usedRouteContext: false
         };
     }
 
@@ -426,7 +541,8 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
             const lines = regStations.map((s) => `• ${s.locationName} (${s.stationId}): ISPU ${s.aqi} (${s.categori})`).join('\n');
             return {
                 answer: `Pantauan kualitas udara di wilayah ${mentionedRegion} (rata-rata ISPU ${avg}):\n${lines}`,
-                focusStation: regStations[0]
+                focusStation: regStations[0],
+                usedRouteContext: false
             };
         }
     }
@@ -435,7 +551,8 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
         const avgAll = Math.round(stationList.reduce((acc, s) => acc + s.aqi, 0) / Math.max(1, stationList.length));
         return {
             answer: `Ringkasan 15 titik SPKU DKI Jakarta saat ini: rata-rata ISPU berada di angka ${avgAll}. Titik terparah di ${worst.locationName} (ISPU ${worst.aqi} - ${worst.categori}), sedangkan titik terbersih di ${best.locationName} (ISPU ${best.aqi} - ${best.categori}).`,
-            focusStation: worst
+            focusStation: worst,
+            usedRouteContext: false
         };
     }
 
@@ -450,14 +567,16 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
     if (isAirQualityDomain) {
         return {
             answer: `Pantauan terkini di ${activeStation.locationName}, ${activeStation.region} (${activeStation.stationId}): ISPU ${activeStation.aqi} (${activeStation.categori}) dengan PM2.5 ${activeStation.pm25} µg/m³ dan PM10 ${activeStation.pm10} µg/m³. ${getHealthInstructionByAqi(activeStation.aqi, activeStation.locationName)}`,
-            focusStation: activeStation
+            focusStation: activeStation,
+            usedRouteContext: false
         };
     }
 
     // 13. Pertanyaan di luar cakupan AeroAgent
     return {
         answer: 'Maaf, saya khusus membantu informasi kualitas udara DKI Jakarta (15 titik SPKU), rekomendasi kesehatan/olahraga, dan rute paling efektif. Ketik "!help" untuk melihat daftar lengkap pertanyaan yang bisa Anda ajukan.',
-        focusStation: activeStation
+        focusStation: activeStation,
+        usedRouteContext: false
     };
 };
 
@@ -534,6 +653,7 @@ const handleChatQuery = async (req, res) => {
 
         const trimmedMsg = String(message || '').trim().toLowerCase();
         const isHelpCommand = /^!help(\s+.*)?$/i.test(trimmedMsg) || trimmedMsg === 'help';
+        const routeMatchesQuery = isRouteMatchingStations(routeContext, mentionedStations);
 
         const routeContextSection = routeContext?.recommended
             ? `
@@ -581,12 +701,12 @@ ${routeContextSection}
 Aturan Wajib:
 1. Pahami maksud pengguna secara fleksibel meskipun ada typo, singkatan (jaksel, jakpus, hi, dll.), atau susunan kalimat informal.
 2. Jawab field "answer" LANGSUNG dan AKURAT sesuai pertanyaan pengguna:
-   - Sapaan/terima kasih -> balas ramah dan singkat.
-   - Polusi tertinggi/terparah/terburuk atau terbersih/terendah -> ambil persis dari urutan data 15 titik di atas (jangan menjawab lokasi dropdown jika tidak diminta).
-   - Perbandingan wilayah/stasiun atau ringkasan kota (misal Jakarta Selatan) -> hitung dan bandingkan akurat dari data di atas.
-   - Pertanyaan rute/direksi/jalur/alternatif -> WAJIB gunakan data Rute Utama & Rute Alternatif dari "Data Rute Aktif Pengguna" di atas (nama jalan, jarak, waktu, rata-rata ISPU).
-   - Pertanyaan olahraga/masker/kesehatan/polutan -> jawab spesifik berdasarkan angka ISPU/polutan lokasi terkait.
-   - Pertanyaan di luar cakupan kualitas udara/cuaca/rute Jakarta -> tolak dengan sopan dan arahkan mengetik "!help" untuk melihat panduan fitur AeroAgent.
+  - Sapaan/terima kasih -> balas ramah dan singkat.
+  - Polusi tertinggi/terparah/terburuk atau terbersih/terendah -> ambil persis dari urutan data 15 titik di atas (jangan menjawab lokasi dropdown jika tidak diminta).
+  - Perbandingan wilayah/stasiun atau ringkasan kota (misal Jakarta Selatan) -> hitung dan bandingkan akurat dari data di atas.
+  - Pertanyaan rute/direksi/jalur/alternatif -> WAJIB gunakan data Rute Utama & Rute Alternatif dari "Data Rute Aktif Pengguna" di atas HANYA JIKA asal & tujuan cocok dengan permintaan pengguna. Jika asal/tujuan berbeda dengan Data Rute Aktif Pengguna, jangan mengarang nama jalan; berikan status ISPU titik asal & tujuan lalu arahkan pengguna memilih asal & tujuan tersebut pada kartu "Rute Aman".
+  - Pertanyaan olahraga/masker/kesehatan/polutan -> jawab spesifik berdasarkan angka ISPU/polutan lokasi terkait.
+  - Pertanyaan di luar cakupan kualitas udara/cuaca/rute Jakarta -> tolak dengan sopan dan arahkan mengetik "!help" untuk melihat panduan fitur AeroAgent.
 3. Isi "focusStationId" dengan ID stasiun (DKI1..DKI15) yang paling relevan dengan jawaban Anda.
 
 Kembalikan HANYA JSON valid tanpa teks tambahan:
@@ -599,6 +719,7 @@ Kembalikan HANYA JSON valid tanpa teks tambahan:
 
         let aiOutput;
         let focusStation = contextStation;
+        let usedRouteContext = false;
 
         if (isHelpCommand) {
             aiOutput = {
@@ -611,6 +732,7 @@ Kembalikan HANYA JSON valid tanpa teks tambahan:
                 aiOutput = await generateChatWithRetry(prompt);
                 const matchedFocus = stationList.find((s) => s.stationId === aiOutput.focusStationId);
                 if (matchedFocus) focusStation = matchedFocus;
+                usedRouteContext = Boolean(routeContext?.recommended && routeMatchesQuery);
             } catch (aiErr) {
                 console.warn('[Chatbot Fallback] Beralih ke Smart Fuzzy NLU Engine karena:', aiErr.message);
                 const fallbackResult = buildSmartFallbackAnswer(
@@ -622,8 +744,9 @@ Kembalikan HANYA JSON valid tanpa teks tambahan:
                     routeContext
                 );
                 const fallbackAnswer = typeof fallbackResult === 'string' ? fallbackResult : fallbackResult.answer;
-                if (typeof fallbackResult === 'object' && fallbackResult.focusStation) {
-                    focusStation = fallbackResult.focusStation;
+                if (typeof fallbackResult === 'object') {
+                    if (fallbackResult.focusStation) focusStation = fallbackResult.focusStation;
+                    usedRouteContext = Boolean(fallbackResult.usedRouteContext);
                 }
                 aiOutput = {
                     answer: fallbackAnswer,
@@ -641,7 +764,7 @@ Kembalikan HANYA JSON valid tanpa teks tambahan:
                 answer: aiOutput.answer,
                 dataSource: isHelpCommand
                     ? 'AeroAgent Manual Guide'
-                    : routeContext?.recommended
+                    : usedRouteContext
                     ? 'Satu Data DKI Jakarta (15 SPKU) & OSRM Routing'
                     : 'Satu Data DKI Jakarta (ISPU 15 Titik)',
                 disclaimer: 'Berikut panduan umum, bukan saran medis personal.'
