@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   ThumbsUp, ThumbsDown,
   MapPin, Navigation, Footprints, Smartphone, Home, Shield,
-  RefreshCw, CheckCircle2, Sparkles, ArrowLeft, Map as MapIcon, LogOut, Clock
+  RefreshCw, CheckCircle2, Sparkles, ArrowLeft, Map as MapIcon, LogOut, Clock, RotateCcw
 } from 'lucide-react';
 import {
   JAKARTA_CITIES,
@@ -23,6 +23,7 @@ import {
 } from '../components/routeUtils';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+const CHAT_STORAGE_KEY = 'aeroagent_chat_history';
 
 const JAKARTA_STATIONS_LIST = [
   { id: 'DKI1', name: 'Bundaran HI', region: 'Jakarta Pusat' },
@@ -139,6 +140,7 @@ export default function DashboardPage() {
   const [activeHealthIcon, setActiveHealthIcon] = useState<HealthIconKey>('monitor');
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [isChatHydrated, setIsChatHydrated] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [feedbackReason, setFeedbackReason] = useState<Record<number, string>>({});
@@ -172,6 +174,41 @@ export default function DashboardPage() {
     }
   }, [router]);
 
+  // Muat riwayat chat dari sessionStorage agar bertahan saat refresh atau bolak-balik Heatmap
+  useEffect(() => {
+    try {
+      const savedChat = sessionStorage.getItem(CHAT_STORAGE_KEY);
+      if (savedChat) {
+        const parsed = JSON.parse(savedChat);
+        if (Array.isArray(parsed)) {
+          setMessages(parsed);
+        }
+      }
+    } catch {
+      try {
+        sessionStorage.removeItem(CHAT_STORAGE_KEY);
+      } catch {
+        // abaikan jika storage tidak tersedia
+      }
+    } finally {
+      setIsChatHydrated(true);
+    }
+  }, []);
+
+  // Simpan riwayat chat ke sessionStorage setiap kali ada perubahan pesan
+  useEffect(() => {
+    if (!isChatHydrated) return;
+    try {
+      if (messages.length > 0) {
+        sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages));
+      } else {
+        sessionStorage.removeItem(CHAT_STORAGE_KEY);
+      }
+    } catch {
+      // abaikan jika kuota sessionStorage penuh
+    }
+  }, [messages, isChatHydrated]);
+
   const getAuthHeaders = (): HeadersInit => {
     const token = localStorage.getItem('aeroagent_token');
     return {
@@ -180,9 +217,26 @@ export default function DashboardPage() {
     };
   };
 
+  const handleResetChat = () => {
+    setMessages([]);
+    setFeedbackReason({});
+    setFeedbackComment({});
+    try {
+      sessionStorage.removeItem(CHAT_STORAGE_KEY);
+    } catch {
+      // abaikan jika storage tidak tersedia
+    }
+  };
+
   const handleLogout = () => {
     localStorage.removeItem('aeroagent_token');
     localStorage.removeItem('aeroagent_user');
+    try {
+      sessionStorage.removeItem(CHAT_STORAGE_KEY);
+    } catch {
+      // abaikan jika storage tidak tersedia
+    }
+    setMessages([]);
     setCurrentUser(null);
     router.push('/');
   };
@@ -530,22 +584,35 @@ export default function DashboardPage() {
       <div className="max-w-[1400px] mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* KOLOM KIRI: AERO CHAT BOT */}
         <div className="bg-white rounded-[2rem] overflow-hidden shadow-xl flex flex-col h-[86vh]">
-          <div className="bg-[#0aa389] text-white px-6 py-4 flex justify-between items-center shrink-0">
-            <div>
+          <div className="bg-[#0aa389] text-white px-6 py-4 flex justify-between items-center gap-3 shrink-0">
+            <div className="min-w-0">
               <h2 className="font-bold text-lg">Aero Chat Bot</h2>
-              <p className="text-xs text-teal-100">Lokasi Konteks: {selectedLocation} &bull; Online</p>
+              <p className="text-xs text-teal-100 truncate">Lokasi Konteks: {selectedLocation} &bull; Online</p>
             </div>
-            <select
-              value={selectedLocation}
-              onChange={(e) => setSelectedLocation(e.target.value)}
-              className="bg-white/20 text-white text-xs font-semibold px-3 py-1.5 rounded-full outline-none cursor-pointer max-w-[200px]"
-            >
-              {JAKARTA_STATIONS_LIST.map((st) => (
-                <option key={st.id} value={st.name} className="text-slate-800">
-                  {st.id} - {st.name}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                value={selectedLocation}
+                onChange={(e) => setSelectedLocation(e.target.value)}
+                className="bg-white/20 text-white text-xs font-semibold px-3 py-1.5 rounded-full outline-none cursor-pointer max-w-[180px]"
+              >
+                {JAKARTA_STATIONS_LIST.map((st) => (
+                  <option key={st.id} value={st.name} className="text-slate-800">
+                    {st.id} - {st.name}
+                  </option>
+                ))}
+              </select>
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResetChat}
+                  title="Mulai percakapan baru"
+                  className="inline-flex items-center gap-1 bg-white/15 hover:bg-white/25 text-white text-xs font-semibold px-3 py-1.5 rounded-full transition cursor-pointer"
+                >
+                  <RotateCcw size={13} />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-6 bg-slate-50 space-y-6 custom-scrollbar flex flex-col">

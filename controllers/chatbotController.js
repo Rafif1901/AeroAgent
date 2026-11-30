@@ -82,6 +82,15 @@ const isFuzzyWordMatch = (word, target) => {
     return levenshtein(word, target) <= maxDist;
 };
 
+// Toleransi ketat (maks. 1 typo) khusus nama lokasi agar "selatan" tidak cocok ke "senayan"
+const isStrictStationFuzzyMatch = (word, target) => {
+    if (!word || !target) return false;
+    if (word === target) return true;
+    const maxDist = target.length <= 4 ? 0 : 1;
+    if (Math.abs(word.length - target.length) > maxDist) return false;
+    return levenshtein(word, target) <= maxDist;
+};
+
 const hasFuzzyKeyword = (text, tokens, keywords) => {
     for (const kw of keywords) {
         if (kw.includes(' ')) {
@@ -97,6 +106,15 @@ const hasFuzzyKeyword = (text, tokens, keywords) => {
     }
     return false;
 };
+
+// Kata umum & nama wilayah yang dilarang memicu fuzzy match stasiun
+const FUZZY_STATION_STOPWORDS = new Set([
+    'jakarta', 'pusat', 'utara', 'barat', 'selatan', 'timur', 'dki',
+    'jakpus', 'jakut', 'jakbar', 'jaksel', 'jaktim', 'kota', 'kecamatan', 'kec',
+    'tolong', 'carikan', 'rute', 'jalur', 'paling', 'rendah', 'tinggi', 'polusi',
+    'udara', 'kualitas', 'aman', 'menuju', 'dari', 'dair', 'untuk', 'sekarang',
+    'hari', 'terbaik', 'terbersih', 'terparah', 'bandingkan', 'bagaimana', 'gimana'
+]);
 
 // Alias lokasi stasiun & wilayah Jakarta (mendukung singkatan + typo)
 const STATION_ALIASES = {
@@ -179,24 +197,26 @@ const findMentionedStations = (message, stationList) => {
         }
     }
 
-    // Tahap 2: Fuzzy match HANYA untuk sisa teks yang belum cocok exact match (toleransi typo nama lokasi)
-    const remainingTokens = tokenize(remainingText);
+    // Tahap 2: Fuzzy match HANYA untuk sisa token non-wilayah dengan toleransi ketat (maks. 1 typo)
+    const remainingTokens = tokenize(remainingText).filter(
+        (t) => t.length >= 4 && !FUZZY_STATION_STOPWORDS.has(t)
+    );
     if (remainingTokens.length > 0) {
         for (const st of stationList) {
             if (matches.some((m) => m.station.stationId === st.stationId)) continue;
 
             const matchedAlias = getStationAliases(st).find((alias) => {
-                if (alias.length <= 3) return false;
+                if (alias.length <= 4) return false;
                 const parts = alias.split(/[\s/]+/).filter((p) => p.length >= 3);
                 return (
                     parts.length > 0 &&
-                    parts.every((p) => remainingTokens.some((t) => isFuzzyWordMatch(t, p)))
+                    parts.every((p) => remainingTokens.some((t) => isStrictStationFuzzyMatch(t, p)))
                 );
             });
 
             if (matchedAlias) {
                 const firstPart = matchedAlias.split(/[\s/]+/)[0];
-                const approxToken = remainingTokens.find((t) => isFuzzyWordMatch(t, firstPart));
+                const approxToken = remainingTokens.find((t) => isStrictStationFuzzyMatch(t, firstPart));
                 const idx = approxToken ? norm.indexOf(approxToken) : norm.length;
                 matches.push({ station: st, index: idx });
             }
@@ -218,10 +238,48 @@ const findMentionedRegion = (message) => {
     return null;
 };
 
-const isRouteMatchingStations = (routeContext, mentionedStations) => {
+const extractPlaceCore = (place) =>
+    normalizeText(place)
+        .replace(/[./-]/g, ' ')
+        .replace(
+            /\b(?:dki\d+|kecamatan|kec|kota|adm|administrasi|dki\s+jakarta|jakarta\s+(?:pusat|utara|barat|selatan|timur))\b/g,
+            ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim();
+
+const matchesCorePlace = (msgClean, msgTokens, corePlace) => {
+    if (!corePlace) return false;
+    if (msgClean.includes(corePlace)) return true;
+    const parts = corePlace.split(' ').filter((p) => p.length >= 3);
+    return (
+        parts.length > 0 &&
+        parts.every((p) => msgTokens.some((t) => isStrictStationFuzzyMatch(t, p)))
+    );
+};
+
+const isRouteMatchingStations = (message, routeContext, mentionedStations) => {
     if (!routeContext?.recommended) return false;
+
+    const msgClean = normalizeText(message).replace(/[./-]/g, ' ').replace(/\s+/g, ' ').trim();
+    const msgTokens = tokenize(message);
+    const originCore = extractPlaceCore(routeContext.origin);
+    const destCore = extractPlaceCore(routeContext.destination);
+
+    // 1. Cocokkan langsung nama kecamatan asal & tujuan aktif di panel Rute Aman dengan pesan
+    if (
+        originCore &&
+        destCore &&
+        matchesCorePlace(msgClean, msgTokens, originCore) &&
+        matchesCorePlace(msgClean, msgTokens, destCore)
+    ) {
+        return true;
+    }
+
+    // 2. Jika pengguna tidak menyebut 2 lokasi lain (misal: "bandingkan rute utama dan alternatif")
     if (mentionedStations.length < 2) return true;
 
+    // 3. Fallback pencocokan via alias stasiun SPKU
     const originNorm = normalizeText(routeContext.origin);
     const destNorm = normalizeText(routeContext.destination);
     const [originSt, destSt] = mentionedStations;
@@ -385,7 +443,7 @@ const buildSmartFallbackAnswer = (message, contextStation, mentionedStations, me
         /\b(?:dari|dair|dr)\b.+\b(?:ke|menuju)\b/i.test(norm);
 
     if (isRouteIntent) {
-        if (routeContext?.recommended && isRouteMatchingStations(routeContext, mentionedStations)) {
+        if (routeContext?.recommended && isRouteMatchingStations(message, routeContext, mentionedStations)) {
             return {
                 answer: formatRouteFallbackText(routeContext),
                 focusStation: activeStation,
@@ -653,7 +711,7 @@ const handleChatQuery = async (req, res) => {
 
         const trimmedMsg = String(message || '').trim().toLowerCase();
         const isHelpCommand = /^!help(\s+.*)?$/i.test(trimmedMsg) || trimmedMsg === 'help';
-        const routeMatchesQuery = isRouteMatchingStations(routeContext, mentionedStations);
+        const routeMatchesQuery = isRouteMatchingStations(message, routeContext, mentionedStations);
 
         const routeContextSection = routeContext?.recommended
             ? `
